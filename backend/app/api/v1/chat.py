@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.session import get_db
 from app.services.llm.provider import get_llm_provider
 from app.services.llm.tools import ToolExecutor
-from app.services.auth import get_session, check_rate_limit
+from app.services.auth import get_session, check_rate_limit, RateLimitUnavailable
 
 logger = logging.getLogger(__name__)
 
@@ -58,7 +58,10 @@ async def chat_endpoint(
     client_ip = http_req.client.host if http_req.client else "127.0.0.1"
     identifier = session["user_id"] if session else f"ip:{client_ip}"
 
-    allowed, limit_msg = await check_rate_limit(identifier, is_ai_endpoint=True, is_authenticated=is_authenticated)
+    try:
+        allowed, limit_msg = await check_rate_limit(identifier, is_ai_endpoint=True, is_authenticated=is_authenticated)
+    except RateLimitUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc), headers={"Retry-After": "60"}) from exc
     if not allowed:
         raise HTTPException(status_code=429, detail="AI usage limit reached. Please try again later.")
 

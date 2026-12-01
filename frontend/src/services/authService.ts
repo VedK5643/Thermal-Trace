@@ -19,12 +19,16 @@ export interface AuthResponse {
 const TOKEN_KEY = 'thermaltrace_auth_token';
 const USER_KEY = 'thermaltrace_user_data';
 
+// Remove durable credentials written by earlier frontend versions.
+localStorage.removeItem(TOKEN_KEY);
+localStorage.removeItem(USER_KEY);
+
 export const getStoredToken = (): string | null => {
-  return localStorage.getItem(TOKEN_KEY);
+  return sessionStorage.getItem(TOKEN_KEY);
 };
 
 export const getStoredUser = (): User | null => {
-  const data = localStorage.getItem(USER_KEY);
+  const data = sessionStorage.getItem(USER_KEY);
   if (!data) return null;
   try {
     return JSON.parse(data);
@@ -34,14 +38,14 @@ export const getStoredUser = (): User | null => {
 };
 
 export const setAuthData = (token: string, user: User) => {
-  localStorage.setItem(TOKEN_KEY, token);
-  localStorage.setItem(USER_KEY, JSON.stringify(user));
+  sessionStorage.setItem(TOKEN_KEY, token);
+  sessionStorage.setItem(USER_KEY, JSON.stringify(user));
   api.defaults.headers.common['Authorization'] = `Bearer ${token}`;
 };
 
 export const clearAuthData = () => {
-  localStorage.removeItem(TOKEN_KEY);
-  localStorage.removeItem(USER_KEY);
+  sessionStorage.removeItem(TOKEN_KEY);
+  sessionStorage.removeItem(USER_KEY);
   delete api.defaults.headers.common['Authorization'];
 };
 
@@ -78,7 +82,7 @@ export const login = async (email: string, password: string, displayName?: strin
   return user;
 };
 
-export const signup = async (name: string, email: string, password: string): Promise<User> => {
+export const signup = async (name: string, email: string, password: string): Promise<User | null> => {
   // Attempt Supabase Auth signup first
   try {
     const { data, error } = await supabase.auth.signUp({
@@ -88,7 +92,8 @@ export const signup = async (name: string, email: string, password: string): Pro
     });
 
     if (!error && data.user) {
-      const token = data.session?.access_token || `supa-${data.user.id}`;
+      if (!data.session) return null;
+      const token = data.session.access_token;
       const user: User = {
         id: data.user.id,
         name: name || email.split('@')[0],

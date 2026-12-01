@@ -50,7 +50,7 @@ class RedisManager:
         """Lazy-initialize Redis connection pool."""
         self._check_loop()
         if self._pool is None:
-            logger.info("Initializing Redis connection pool at: %s", settings.redis_url)
+            logger.info("Initializing Redis connection pool")
             self._pool = aioredis.ConnectionPool.from_url(
                 settings.redis_url,
                 max_connections=20,
@@ -104,34 +104,23 @@ class RedisManager:
         limit: int,
         window_seconds: int = 60,
     ) -> tuple[bool, int, int]:
-        """
-        Check rate limit for key using atomic Redis pipeline (INCR + EXPIRE).
-        Returns (is_allowed, current_count, ttl_remaining).
-        Fallback behavior: If Redis is unavailable, returns (True, 1, window_seconds)
-        to allow traffic gracefully without silent security disablement.
-        """
-        full_key = f"thermalwatch:ratelimit:{key}"
-        try:
-            client = self.get_client()
-            async with client.pipeline(transaction=True) as pipe:
-                pipe.incr(full_key)
-                pipe.ttl(full_key)
-                results = await pipe.execute()
+        """Count the request and expire its fixed window in one Redis operation."""
+        count, ttl = await self._increment_window(f"thermalwatch:ratelimit:{key}", window_seconds)
+        return count <= limit, count, ttl
 
-            count = results[0]
-            ttl = results[1]
-
-            # If new key, set window TTL
-            if count == 1 or ttl < 0:
-                await client.expire(full_key, window_seconds)
-                ttl = window_seconds
-
-            allowed = count <= limit
-            return allowed, count, max(ttl, 0)
-        except Exception as e:
-            logger.warning("Redis rate limit check error for key %s (fallback allowed): %s", key, e)
-            # Conservative fallback: allow single request, preserve backend protection
-            return True, 1, window_seconds
+    async def _increment_window(self, key: str, seconds: int) -> tuple[int, int]:
+        count, ttl = await self.get_client().eval(
+            """
+            local count = redis.call('INCR', KEYS[1])
+            local ttl = redis.call('TTL', KEYS[1])
+            if ttl < 0 then
+                redis.call('EXPIRE', KEYS[1], ARGV[1])
+                ttl = tonumber(ARGV[1])
+            end
+            return {count, ttl}
+            """, 1, key, seconds
+        )
+        return count, ttl
 
     # ------------------------------------------------------------------
     # 3. Authenticated & Guest AI Quota Management (Atomic INCR)
@@ -157,25 +146,8 @@ class RedisManager:
         )
         full_key = f"thermalwatch:quota:ai:{prefix}:{identifier}"
 
-        try:
-            client = self.get_client()
-            async with client.pipeline(transaction=True) as pipe:
-                pipe.incr(full_key)
-                pipe.ttl(full_key)
-                results = await pipe.execute()
-
-            count = results[0]
-            ttl = results[1]
-
-            if count == 1 or ttl < 0:
-                await client.expire(full_key, period_seconds)
-
-            allowed = count <= limit
-            return allowed, count, limit
-        except Exception as e:
-            logger.warning("Redis AI quota check error for %s (fallback to conservative check): %s", identifier, e)
-            # Fallback: Allow request but log issue
-            return True, 1, limit
+        count, _ = await self._increment_window(full_key, period_seconds)
+        return count <= limit, count, limit
 
     # ------------------------------------------------------------------
     # 4. Analytics & Response Caching

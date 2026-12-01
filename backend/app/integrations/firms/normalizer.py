@@ -204,7 +204,7 @@ def parse_firms_csv(csv_text: str, source: str) -> List[Dict[str, Any]]:
 
     first_line = csv_text.strip().split("\n")[0]
     if "latitude" not in first_line.lower() or "longitude" not in first_line.lower():
-        error_msg = f"FIRMS returned an invalid or non-CSV response: {first_line[:200]}"
+        error_msg = "FIRMS returned an invalid or non-CSV response."
         logger.error(error_msg)
         raise ValueError(error_msg)
 

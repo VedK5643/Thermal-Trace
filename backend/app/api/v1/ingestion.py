@@ -96,7 +96,7 @@ async def ingest_firms(
         firms_sync_manager.record_sync_failure(str(exc))
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"FIRMS ingest failed: {exc}",
+            detail="FIRMS ingestion failed.",
         ) from exc
 
     return summary
@@ -188,7 +188,7 @@ async def ingest_firms_all_sources(
         firms_sync_manager.record_sync_failure(str(exc))
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"Multi-source FIRMS ingest failed: {exc}",
+            detail="Multi-source FIRMS ingestion failed.",
         ) from exc
 
     return summary

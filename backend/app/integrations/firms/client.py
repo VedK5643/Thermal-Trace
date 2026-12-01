@@ -26,6 +26,16 @@ INDIA_BBOX = "68.0,6.0,98.0,38.0"
 FIRMS_BASE_URL = "https://firms.modaps.eosdis.nasa.gov/api/area/csv"
 
 
+class _FIRMSRequestLogFilter(logging.Filter):
+    """Omit HTTPX request lines for the endpoint whose path contains the map key."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return FIRMS_BASE_URL not in record.getMessage()
+
+
+logging.getLogger("httpx").addFilter(_FIRMSRequestLogFilter())
+
+
 class FIRMSClient:
     """Async HTTP client for the NASA FIRMS Area-of-Interest API."""
 
@@ -53,18 +63,23 @@ class FIRMSClient:
             Raw CSV text (first line is the header).
 
         Raises:
-            httpx.HTTPStatusError: On non-2xx response.
-            httpx.RequestError:    On network / timeout errors.
+            RuntimeError: Sanitized upstream failure.
         """
         days = max(1, min(days, 5))
         url = f"{FIRMS_BASE_URL}/{self._map_key}/{source}/{bbox}/{days}"
         logger.info("FIRMS fetch: source=%s bbox=%s days=%d", source, bbox, days)
 
-        async with httpx.AsyncClient(timeout=self._timeout) as client:
-            response = await client.get(url)
-            response.raise_for_status()
+        try:
+            async with httpx.AsyncClient(timeout=self._timeout) as client:
+                response = await client.get(url)
+        except httpx.RequestError:
+            raise RuntimeError("FIRMS connection failed.") from None
+        if not response.is_success:
+            raise RuntimeError(f"FIRMS returned HTTP {response.status_code}.")
 
         body = response.text
+        if self._map_key in body:
+            raise RuntimeError("FIRMS returned an unexpected response.")
         line_count = body.count("\n")
         logger.info("FIRMS response: %d lines", line_count)
         return body
