@@ -89,7 +89,8 @@ class IncidentService:
             .outerjoin(Facility, Hotspot.facility_id == Facility.id)
         )
 
-        count_query = select(func.count()).select_from(Hotspot)
+        base_query = base_query.where(Hotspot.source != "DEMO")
+        count_query = select(func.count()).select_from(Hotspot).where(Hotspot.source != "DEMO")
 
         # Apply filters
         if type is not None:

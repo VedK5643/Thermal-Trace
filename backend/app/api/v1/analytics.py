@@ -1,8 +1,9 @@
 import json
-from typing import Dict, List, Optional
+from collections import Counter
+from typing import Annotated, Dict, Optional
 from datetime import datetime, timezone, timedelta
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy import select, func
+from sqlalchemy import select, func, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.session import get_db
@@ -14,19 +15,23 @@ from app.core.config import settings
 router = APIRouter()
 
 
+def _source_cell(hotspot: Hotspot) -> tuple[float, float]:
+    return round(hotspot.latitude, 3), round(hotspot.longitude, 3)
+
+
 @router.get("/analytics/summary")
 async def get_analytics_summary(
-    state: Optional[str] = Query(None),
-    classification: Optional[str] = Query(None),
-    severity: Optional[str] = Query(None),
-    days: int = Query(7, ge=1, le=90),
+    state: Optional[str] = None,
+    classification: Optional[str] = None,
+    severity: Optional[str] = None,
+    days: Annotated[int, Query(ge=1, le=90)] = 7,
     db: AsyncSession = Depends(get_db),
 ):
     """
     Get top-level aggregated counts, classification distribution, alert statistics, and persistent anomaly metrics.
     Uses Redis canonical response caching with 300s TTL.
     """
-    canonical_key = f"analytics:summary:state={state or 'all'}:class={classification or 'all'}:sev={severity or 'all'}:days={days}"
+    canonical_key = f"analytics:summary:v2:state={state or 'all'}:class={classification or 'all'}:sev={severity or 'all'}:days={days}"
     cached_payload = await redis_manager.get_cache(canonical_key)
     if cached_payload:
         try:
@@ -34,7 +39,10 @@ async def get_analytics_summary(
         except Exception:
             pass
 
-    stmt = select(Hotspot)
+    now = datetime.now(timezone.utc)
+    since = now - timedelta(days=days)
+    stmt = select(Hotspot).where(Hotspot.source != "DEMO")
+    stmt = stmt.where(Hotspot.timestamp.between(since, now)).order_by(Hotspot.timestamp.desc(), Hotspot.id)
     if state:
         stmt = stmt.where(Hotspot.state == state)
     if classification:
@@ -45,6 +53,7 @@ async def get_analytics_summary(
     res = await db.execute(stmt)
     hotspots = res.scalars().all()
 
+    counts = Counter(_source_cell(h) for h in hotspots)
     total_obs = len(hotspots)
     unique_sources_seen = set()
     class_counts: Dict[str, int] = {
@@ -59,7 +68,7 @@ async def get_analytics_summary(
     anomalous_count = 0
 
     for h in hotspots:
-        source_id = f"{round(h.latitude, 3)}_{round(h.longitude, 3)}"
+        source_id = _source_cell(h)
         is_new_source = source_id not in unique_sources_seen
         if is_new_source:
             unique_sources_seen.add(source_id)
@@ -71,19 +80,31 @@ async def get_analytics_summary(
         sev = h.severity or "medium"
         sev_counts[sev] = sev_counts.get(sev, 0) + 1
 
-        if getattr(h, "frp", None) and h.frp >= 35.0:
-            high_frp_count += 1
-        if getattr(h, "persistence_count", 0) >= 3:
-            persistent_count += 1
-        if (getattr(h, "frp", 0) and h.frp >= 35.0) or getattr(h, "persistence_count", 0) >= 3:
-            anomalous_count += 1
+        high_frp = h.frp is not None and h.frp >= 35
+        persistent = counts[source_id] >= 3
+        high_frp_count += high_frp
+        persistent_count += persistent
+        anomalous_count += high_frp or persistent
 
     total_unique = len(unique_sources_seen)
     industrial_total = class_counts["industrial_thermal_source"]
     industrial_pct = round((industrial_total / total_unique * 100), 1) if total_unique > 0 else 0.0
 
     # Query active alert counts
-    alert_stmt = select(func.count()).select_from(Alert).where(Alert.severity.in_(["high", "critical"]))
+    alert_stmt = select(func.count()).select_from(Alert).outerjoin(
+        Hotspot, Hotspot.id == Alert.hotspot_id
+    ).where(
+        Alert.timestamp.between(since, now),
+        or_(Alert.hotspot_id.is_(None), Hotspot.source != "DEMO"),
+        or_(Alert.severity.in_(["high", "critical"]),
+            (Alert.severity == "warning") & (Hotspot.severity == "high")),
+    )
+    if state:
+        alert_stmt = alert_stmt.where(Hotspot.state == state)
+    if classification:
+        alert_stmt = alert_stmt.where(Hotspot.ml_type == classification)
+    if severity:
+        alert_stmt = alert_stmt.where(Hotspot.severity == severity)
     alert_res = await db.execute(alert_stmt)
     high_critical_alerts = alert_res.scalar() or 0
 
@@ -145,16 +166,16 @@ async def get_analytics_summary(
 
 @router.get("/analytics/temporal")
 async def get_temporal_analytics(
-    state: Optional[str] = Query(None),
-    classification: Optional[str] = Query(None),
-    interval: str = Query("day", pattern="^(day|week)$"),
+    state: Optional[str] = None,
+    classification: Optional[str] = None,
+    interval: Annotated[str, Query(pattern="^(day|week)$")] = "day",
     db: AsyncSession = Depends(get_db),
 ):
     """
     Get time-series observation trends aggregated by date and ML classification.
     Uses Redis canonical response caching with 300s TTL.
     """
-    canonical_key = f"analytics:temporal:state={state or 'all'}:class={classification or 'all'}:interval={interval}"
+    canonical_key = f"analytics:temporal:v2:state={state or 'all'}:class={classification or 'all'}:interval={interval}"
     cached_payload = await redis_manager.get_cache(canonical_key)
     if cached_payload:
         try:
@@ -162,7 +183,7 @@ async def get_temporal_analytics(
         except Exception:
             pass
 
-    stmt = select(Hotspot)
+    stmt = select(Hotspot).where(Hotspot.source != "DEMO")
     if state:
         stmt = stmt.where(Hotspot.state == state)
     if classification:
@@ -175,7 +196,10 @@ async def get_temporal_analytics(
     for h in hotspots:
         if not h.timestamp:
             continue
-        date_str = h.timestamp.strftime("%Y-%m-%d")
+        bucket = h.timestamp.astimezone(timezone.utc).date()
+        if interval == "week":
+            bucket -= timedelta(days=bucket.weekday())
+        date_str = bucket.isoformat()
         if date_str not in buckets:
             buckets[date_str] = {
                 "industrial_thermal_source": 0,
@@ -211,7 +235,7 @@ async def get_regional_analytics(
     Get state-level aggregation of total observations, industrial thermal source predictions, active alerts, and persistent events across India.
     Uses Redis canonical response caching with 300s TTL.
     """
-    canonical_key = "analytics:regional:all"
+    canonical_key = "analytics:regional:v2:all"
     cached_payload = await redis_manager.get_cache(canonical_key)
     if cached_payload:
         try:
@@ -219,10 +243,11 @@ async def get_regional_analytics(
         except Exception:
             pass
 
-    stmt = select(Hotspot)
+    stmt = select(Hotspot).where(Hotspot.source != "DEMO")
     res = await db.execute(stmt)
     hotspots = res.scalars().all()
 
+    counts = Counter(_source_cell(h) for h in hotspots)
     states: Dict[str, Dict[str, int]] = {}
     for h in hotspots:
         st = getattr(h, "state", None) or "Unknown State"
@@ -243,7 +268,7 @@ async def get_regional_analytics(
         elif ml_t == "natural_fire":
             states[st]["naturalFires"] += 1
 
-        if getattr(h, "persistence_count", 0) >= 3:
+        if counts[_source_cell(h)] >= 3:
             states[st]["persistentEvents"] += 1
 
     result = []

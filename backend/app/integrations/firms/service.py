@@ -19,7 +19,8 @@ import json
 import logging
 from typing import Any, Dict, List
 
-from sqlalchemy import text
+from sqlalchemy import select, text
+from app.db.models.hotspot import Hotspot
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.integrations.firms.client import FIRMSClient, INDIA_BBOX
@@ -27,10 +28,6 @@ from app.integrations.firms.normalizer import parse_firms_csv
 from app.ml.inference import ml_inference_service
 
 logger = logging.getLogger(__name__)
-
-# Maximum records to process in a single ingestion run (per source).
-# Raised from 1000 → 5000 to handle 5-day multi-source datasets.
-_MAX_RECORDS_PER_SOURCE = 5000
 
 # Records per SQL batch to avoid oversized parameter lists
 _SQL_BATCH_SIZE = 500
@@ -91,13 +88,12 @@ class FIRMSIngestionService:
                 "errors": 0,
             }
 
-        # 3. Deduplicate & upsert in batches (cap per source)
-        capped = records[: _MAX_RECORDS_PER_SOURCE]
+        # 3. Process every normalized record in bounded transactions.
         inserted = 0
         skipped = 0
 
-        for batch_start in range(0, len(capped), _SQL_BATCH_SIZE):
-            batch = capped[batch_start: batch_start + _SQL_BATCH_SIZE]
+        for batch_start in range(0, len(records), _SQL_BATCH_SIZE):
+            batch = records[batch_start: batch_start + _SQL_BATCH_SIZE]
             batch_inserted, batch_skipped = await self._upsert_batch(batch)
             inserted += batch_inserted
             skipped += batch_skipped
@@ -245,8 +241,17 @@ class FIRMSIngestionService:
             RETURNING id
         """)
 
+        # Overlapping sync windows frequently return rows already in the database.
+        # Skip costly ML and remote land-cover lookups for those IDs. ON CONFLICT
+        # remains authoritative if another worker inserts after this query.
+        ids = [record["id"] for record in records]
+        existing = await self._db.scalars(select(Hotspot.id).where(Hotspot.id.in_(ids)))
+        seen = set(existing.all())
         inserted = 0
         for record in records:
+            if record["id"] in seen:
+                continue
+            seen.add(record["id"])
             params = {**record}
             params["geom_lon"] = record.get("longitude")
             params["geom_lat"] = record.get("latitude")
@@ -302,7 +307,12 @@ class FIRMSIngestionService:
                         else "High Thermal Anomaly Detected"
                     )
                     state_str = params.get("state") or "India"
-                    msg = f"{title_label} at {state_str} ({params.get('latitude')}, {params.get('longitude')}) with confidence {params.get('confidence', 0)}%."
+                    msg = (
+                        f"{title_label} at {state_str} ({params['latitude']}, {params['longitude']}). "
+                        f"Satellite detection confidence: {params['confidence']:g}/100."
+                    )
+                    if params["ml_type"] != "unknown" and params["ml_confidence"] is not None:
+                        msg += f" Model classification score: {params['ml_confidence']:.3f}."
 
                     alert_sql = text("""
                         INSERT INTO alerts (id, hotspot_id, facility_id, severity, title, message, timestamp, acknowledged)

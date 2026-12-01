@@ -338,12 +338,12 @@ class ToolExecutor:
         }
 
     async def _tool_get_history(self, args: Dict[str, Any]) -> Dict[str, Any]:
-        query = select(func.count()).select_from(Hotspot)
+        query = select(func.count()).select_from(Hotspot).where(Hotspot.source != "DEMO")
         result = await self.db.execute(query)
         total_obs = result.scalar() or 0
 
         # Group by ml_type
-        group_query = select(Hotspot.ml_type, func.count()).group_by(Hotspot.ml_type)
+        group_query = select(Hotspot.ml_type, func.count()).where(Hotspot.source != "DEMO").group_by(Hotspot.ml_type)
         group_res = await self.db.execute(group_query)
         distribution = {r[0] or "unknown": r[1] for r in group_res.all()}
 
@@ -359,11 +359,11 @@ class ToolExecutor:
 
     async def _tool_get_system_status(self) -> Dict[str, Any]:
         latest_res = await self.db.execute(
-            select(Hotspot.timestamp).order_by(Hotspot.timestamp.desc()).limit(1)
+            select(Hotspot.timestamp).where(Hotspot.source != "DEMO").order_by(Hotspot.timestamp.desc()).limit(1)
         )
         latest_ts = latest_res.scalar_one_or_none()
 
-        count_res = await self.db.execute(select(func.count()).select_from(Hotspot))
+        count_res = await self.db.execute(select(func.count()).select_from(Hotspot).where(Hotspot.source != "DEMO"))
         total_count = count_res.scalar() or 0
 
         return {
@@ -383,7 +383,7 @@ class ToolExecutor:
         classification = args.get("classification")
         severity = args.get("severity")
 
-        stmt = select(Hotspot)
+        stmt = select(Hotspot).where(Hotspot.source != "DEMO")
         if state:
             stmt = stmt.where(Hotspot.state == state)
         if classification:
@@ -441,14 +441,14 @@ class ToolExecutor:
         state = args.get("state")
 
         # Query max timestamp as current anchor
-        latest_res = await self.db.execute(select(func.max(Hotspot.timestamp)))
+        latest_res = await self.db.execute(select(func.max(Hotspot.timestamp)).where(Hotspot.source != "DEMO"))
         max_ts = latest_res.scalar() or datetime.now(timezone.utc)
 
         period_a_start = max_ts - timedelta(days=days)
         period_b_start = max_ts - timedelta(days=days * 2)
 
-        query_a = select(func.count()).select_from(Hotspot).where(Hotspot.timestamp >= period_a_start)
-        query_b = select(func.count()).select_from(Hotspot).where(and_(Hotspot.timestamp >= period_b_start, Hotspot.timestamp < period_a_start))
+        query_a = select(func.count()).select_from(Hotspot).where(Hotspot.source != "DEMO").where(Hotspot.timestamp >= period_a_start)
+        query_b = select(func.count()).select_from(Hotspot).where(Hotspot.source != "DEMO").where(and_(Hotspot.timestamp >= period_b_start, Hotspot.timestamp < period_a_start))
 
         if state:
             query_a = query_a.where(Hotspot.state == state)
@@ -485,7 +485,7 @@ class ToolExecutor:
             }
 
         # India-wide ranking by state
-        query = select(Hotspot.state, func.count()).group_by(Hotspot.state).order_by(desc(func.count())).limit(10)
+        query = select(Hotspot.state, func.count()).where(Hotspot.source != "DEMO").group_by(Hotspot.state).order_by(desc(func.count())).limit(10)
         res = await self.db.execute(query)
         rankings = [{"state": r[0] or "Unknown", "count": r[1]} for r in res.all()]
 
@@ -499,7 +499,7 @@ class ToolExecutor:
         classification = args.get("classification")
         limit = min(int(args.get("limit", 10)), 20)
 
-        stmt = select(Hotspot)
+        stmt = select(Hotspot).where(Hotspot.source != "DEMO")
         if classification:
             stmt = stmt.where(Hotspot.ml_type == classification)
 
@@ -538,7 +538,7 @@ class ToolExecutor:
         state = args.get("state")
         classification = args.get("classification")
 
-        stmt = select(Hotspot)
+        stmt = select(Hotspot).where(Hotspot.source != "DEMO")
         if state:
             stmt = stmt.where(Hotspot.state == state)
         if classification:

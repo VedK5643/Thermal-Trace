@@ -9,7 +9,7 @@ import csv
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import select, func
+from sqlalchemy import select, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.session import get_db
@@ -38,7 +38,7 @@ async def generate_report(
     """
     Generate a structured operational intelligence report for thermal observations, ML predictions, alerts, and facilities.
     """
-    stmt = select(Hotspot)
+    stmt = select(Hotspot).where(Hotspot.source != "DEMO")
     if req.state:
         stmt = stmt.where(Hotspot.state == req.state)
     if req.classification:
@@ -80,7 +80,11 @@ async def generate_report(
         })
 
     # Fetch alerts
-    alert_stmt = select(Alert).limit(50)
+    alert_stmt = (
+        select(Alert).outerjoin(Hotspot, Hotspot.id == Alert.hotspot_id)
+        .where(or_(Alert.hotspot_id.is_(None), Hotspot.source != "DEMO"))
+        .limit(50)
+    )
     alert_res = await db.execute(alert_stmt)
     alerts = alert_res.scalars().all()
     alert_summary = {
