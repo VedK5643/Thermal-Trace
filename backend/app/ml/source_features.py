@@ -203,7 +203,7 @@ async def build_source_features(
         .where(
             func.round(cast(Hotspot.longitude, Numeric), GROUPING_DECIMALS) == rounded_lon
         )
-        .where(Hotspot.timestamp <= cutoff_ts)
+        .where(Hotspot.timestamp <= cutoff_ts, Hotspot.source != "DEMO")
     )
 
     result = await db.execute(cluster_query)

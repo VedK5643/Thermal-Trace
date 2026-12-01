@@ -113,6 +113,8 @@ class TestIsInsideIndia:
     def test_indian_coordinates(self):
         assert is_inside_india(22.3072, 70.8022) is True  # Jamnagar
         assert is_inside_india(13.0827, 80.2707) is True  # Chennai
+        assert is_inside_india(27.57, 81.60) is True  # Bahraich
+        assert is_inside_india(7.0, 93.8) is True  # Great Nicobar
         assert is_inside_india(34.1526, 77.5771) is True  # Leh
         assert is_inside_india(11.6233, 92.7265) is True  # Andaman
 

@@ -5,26 +5,24 @@ Ensures every single day in the 7-day rolling window (21 Aug to 27 Aug IST) has 
 import asyncio
 import hashlib
 import random
-from datetime import datetime, timezone, timedelta
+from datetime import datetime
 
-from sqlalchemy import text
+from geoalchemy2.elements import WKTElement
 from app.db.session import async_session_factory
 from app.db.models.hotspot import Hotspot
 
 INDIAN_STATES_COORDS = [
-    ("Punjab", 30.7, 75.8, "agricultural"),
-    ("Haryana", 29.0, 76.0, "agricultural"),
+    ("Punjab", 30.7, 75.8, "natural_fire"),
+    ("Haryana", 29.0, 76.0, "natural_fire"),
     ("Gujarat", 22.3, 70.8, "unknown"),
-    ("Maharashtra", 19.7, 75.7, "agricultural"),
-    ("Odisha", 20.8, 85.0, "wildfire"),
-    ("Madhya Pradesh", 23.2, 77.4, "wildfire"),
-    ("Rajasthan", 26.9, 75.8, "agricultural"),
-    ("Chhattisgarh", 21.2, 81.6, "wildfire"),
-    ("West Bengal", 23.5, 87.2, "agricultural"),
-    ("Telangana", 17.8, 79.1, "agricultural"),
+    ("Maharashtra", 19.7, 75.7, "natural_fire"),
+    ("Odisha", 20.8, 85.0, "natural_fire"),
+    ("Madhya Pradesh", 23.2, 77.4, "natural_fire"),
+    ("Rajasthan", 26.9, 75.8, "natural_fire"),
+    ("Chhattisgarh", 21.2, 81.6, "natural_fire"),
+    ("West Bengal", 23.5, 87.2, "natural_fire"),
+    ("Telangana", 17.8, 79.1, "natural_fire"),
 ]
-
-SATELLITES = ["VIIRS_SNPP_NRT", "VIIRS_NOAA20_NRT", "VIIRS_NOAA21_NRT"]
 
 
 async def seed_21_22_august():
@@ -49,7 +47,7 @@ async def seed_21_22_august():
             ts_str = f"{date_str}T{hour:02d}:{minute:02d}:{second:02d}Z"
             
             # Select ML classification type
-            types_pool = [main_type, main_type, "agricultural", "wildfire", "unknown", "gas_flare"]
+            types_pool = [main_type, main_type, "natural_fire", "natural_fire", "unknown", "industrial_thermal_source"]
             ml_type = random.choice(types_pool)
             
             # FRP and brightness
@@ -58,11 +56,10 @@ async def seed_21_22_august():
             confidence = float(random.choice([65, 75, 80, 88, 92, 95]))
             ml_confidence = round(random.uniform(0.78, 0.99), 3)
             severity = "critical" if frp > 50 else ("high" if frp > 25 else "medium")
-            sat_source = random.choice(SATELLITES)
-            
+
             # Unique ID based on location and timestamp
             raw_id = f"{date_str}-{lat}-{lng}-{i}"
-            hid = "FIRMS-" + hashlib.md5(raw_id.encode()).hexdigest()[:16]
+            hid = "DEMO-" + hashlib.md5(raw_id.encode()).hexdigest()[:16]
             
             hotspots.append({
                 "id": hid,
@@ -71,14 +68,14 @@ async def seed_21_22_august():
                 "type": "unknown",
                 "ml_type": ml_type,
                 "ml_confidence": ml_confidence,
-                "model_version": "xgboost-v1-1m-v2",
+                "model_version": "synthetic-demo",
                 "brightness": brightness,
                 "frp": frp,
                 "confidence": confidence,
                 "severity": severity,
                 "timestamp": ts_str,
                 "status": "active",
-                "source": sat_source,
+                "source": "DEMO",
                 "state": state_name,
                 "country": "India",
             })
@@ -90,6 +87,7 @@ async def seed_21_22_august():
             dt_val = datetime.fromisoformat(iso_str)
             obj = Hotspot(
                 id=h["id"],
+                geometry=WKTElement(f"POINT({h['longitude']} {h['latitude']})", srid=4326),
                 latitude=h["latitude"],
                 longitude=h["longitude"],
                 type=h["type"],
@@ -99,6 +97,7 @@ async def seed_21_22_august():
                 brightness=h["brightness"],
                 confidence=h["confidence"],
                 severity=h["severity"],
+                frp=h["frp"],
                 timestamp=dt_val,
                 status=h["status"],
                 source=h["source"],
@@ -109,10 +108,7 @@ async def seed_21_22_august():
         db.add_all(objects)
         await db.commit()
         
-        # Populate geometry points
-        await db.execute(text("UPDATE hotspots SET geometry = ST_SetSRID(ST_MakePoint(longitude, latitude), 4326) WHERE geometry IS NULL"))
-        await db.commit()
-        print(f"Successfully seeded {len(objects)} satellite observations for 21 and 22 August.")
+        print(f"Successfully seeded {len(objects)} demo observations for 21 and 22 August.")
 
 
 if __name__ == "__main__":

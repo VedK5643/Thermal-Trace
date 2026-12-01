@@ -72,48 +72,13 @@ def _derive_severity(brightness: float, confidence: float) -> str:
 
 
 def is_inside_india(lat: float, lon: float) -> bool:
-    """
-    Geographic boundary filter for Indian States and Union Territories.
-    Filters out observations that fall outside India's landmass & UTs.
-    """
-    # 1. Bounding box check for India & UTs
-    if not (6.0 <= lat <= 37.1 and 68.0 <= lon <= 97.4):
+    """Check land coverage using the pinned, offline World Borders polygons."""
+    if not (6 <= lat <= 38 and 68 <= lon <= 98):
         return False
-    # 2. Reject Sri Lanka (south of 10.0°N and east of 79.5°E)
-    if lat < 10.0 and lon > 79.5:
-        return False
-    # 3. Reject Pakistan (west of Indian border)
-    if lon < 68.1:
-        return False
-    if lat < 24.0 and lon < 68.1:
-        return False
-    if 24.0 <= lat < 28.0 and lon < 70.0:
-        return False
-    if 28.0 <= lat < 30.5 and lon < 73.5:
-        return False
-    if 30.5 <= lat < 32.5 and lon < 74.55:
-        return False
-    if lat >= 32.5 and lon < 73.8:
-        return False
-    # 4. Reject Nepal
-    if 27.3 <= lat <= 30.5 and 80.0 <= lon <= 88.2:
-        return False
-    # 5. Reject Bangladesh
-    if 20.6 < lat < 26.6 and 88.0 < lon < 92.6:
-        is_wb = (lon <= 88.8) or (lat <= 21.8)
-        is_tripura = (22.8 <= lat <= 24.6) and (91.1 <= lon <= 92.4)
-        is_meghalaya = (25.0 <= lat <= 26.1) and (89.8 <= lon <= 92.8)
-        is_assam = (lat >= 25.8)
-        if not (is_wb or is_tripura or is_meghalaya or is_assam):
-            return False
-    # 6. Reject Myanmar
-    if lon > 97.4:
-        return False
-    if lat < 22.0 and lon > 93.0:
-        is_an = (6.5 <= lat <= 14.0) and (92.0 <= lon <= 94.5)
-        if not is_an:
-            return False
-    return True
+    from geopip import search
+
+    country = search(lng=lon, lat=lat)
+    return country is not None and country.get("ISO3") == "IND"
 
 
 def _make_stable_id(source: str, lat: float, lon: float, acq_date: str, acq_time: str) -> str:

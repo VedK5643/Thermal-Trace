@@ -57,7 +57,7 @@ class FIRMSSyncManager:
         """Query PostgreSQL DB on startup to initialize latest observation and last sync timestamps."""
         try:
             async with async_session_factory() as db:
-                stmt = select(func.max(Hotspot.timestamp))
+                stmt = select(func.max(Hotspot.timestamp)).where(Hotspot.source != "DEMO")
                 res = await db.execute(stmt)
                 max_ts = res.scalar()
                 now = datetime.now(timezone.utc)
@@ -214,7 +214,7 @@ class FIRMSSyncManager:
                         self.record_sync_failure(error=error_msg)
                     else:
                         # Update latest observation timestamp from DB
-                        stmt = select(func.max(Hotspot.timestamp))
+                        stmt = select(func.max(Hotspot.timestamp)).where(Hotspot.source != "DEMO")
                         max_res = await db.execute(stmt)
                         max_ts = max_res.scalar()
 
