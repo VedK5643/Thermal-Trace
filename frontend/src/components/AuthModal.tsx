@@ -50,11 +50,16 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
     setLoading(true);
     try {
-      let user: User;
+      let user: User | null;
       if (mode === 'login') {
         user = await login(email, password, name.trim() || undefined);
       } else {
         user = await signup(name.trim(), email, password);
+        if (!user) {
+          setMode('login');
+          setError('Check your email to confirm your account, then sign in.');
+          return;
+        }
       }
       onSuccess(user);
       onClose();

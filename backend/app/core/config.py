@@ -99,6 +99,8 @@ class Settings(BaseSettings):
     @model_validator(mode="after")
     def validate_production_environment(self) -> "Settings":
         """In production mode, require FRONTEND_ORIGIN and REDIS_URL from environment."""
+        if "*" in self.cors_origins:
+            raise ValueError("FRONTEND_ORIGIN must list explicit origins.")
         if not self.is_development and not self.testing:
             if self.frontend_origin == "http://localhost:5173":
                 raise ValueError("FRONTEND_ORIGIN environment variable is required in production mode.")

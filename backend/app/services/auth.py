@@ -2,13 +2,18 @@
 Authentication & Rate Limiting Service for ThermalTrace.
 Provides PBKDF2-HMAC-SHA256 password hashing, token session management, and server-side API rate-limiting / quota controls.
 """
-import asyncio
 import hashlib
 import hmac
 import logging
 import secrets
 import time
 from typing import Dict, Optional, Tuple, Any
+
+import jwt
+from redis.exceptions import RedisError
+
+from app.core.config import settings
+from app.core.redis import redis_manager
 
 logger = logging.getLogger(__name__)
 
@@ -54,17 +59,22 @@ def verify_password(password: str, stored_hash: str) -> bool:
 
 def create_session(user_id: str, email: str, name: str) -> str:
     """Generate a secure bearer token and store active session payload."""
+    now = time.time()
+    # Insertion order is issuance order; discard expired entries on issuance.
+    while ACTIVE_SESSIONS:
+        oldest = next(iter(ACTIVE_SESSIONS))
+        if ACTIVE_SESSIONS[oldest]["expires_at"] > now:
+            break
+        del ACTIVE_SESSIONS[oldest]
     token = f"tw-{secrets.token_urlsafe(32)}"
     ACTIVE_SESSIONS[token] = {
         "user_id": user_id,
         "email": email,
         "name": name,
-        "created_at": time.time()
+        "created_at": now,
+        "expires_at": now + 24 * 60 * 60
     }
     return token
-
-
-import jwt
 
 
 def get_session(token: str) -> Optional[Dict[str, Any]]:
@@ -74,11 +84,14 @@ def get_session(token: str) -> Optional[Dict[str, Any]]:
     clean_token = token.replace("Bearer ", "").strip()
 
     # 1. Check internal active sessions
-    if clean_token in ACTIVE_SESSIONS:
-        return ACTIVE_SESSIONS[clean_token]
+    if clean_token.startswith("tw-"):
+        session = ACTIVE_SESSIONS.get(clean_token)
+        if session and time.time() < session["expires_at"]:
+            return session
+        ACTIVE_SESSIONS.pop(clean_token, None)
+        return None
 
     # 2. Verify Supabase JWT token signature / claims
-    from app.core.config import settings
     try:
         if not settings.supabase_jwt_secret:
             logger.warning("SUPABASE_JWT_SECRET is not configured.")
@@ -88,9 +101,10 @@ def get_session(token: str) -> Optional[Dict[str, Any]]:
             clean_token,
             settings.supabase_jwt_secret,
             algorithms=["HS256"],
-            audience="authenticated"
+            audience="authenticated",
+            options={"require": ["exp", "sub"]}
         )
-        user_id = decoded.get("sub") or decoded.get("user_id") or "supa-user"
+        user_id = decoded["sub"]
         email = decoded.get("email") or "analyst@thermaltrace.org"
         user_metadata = decoded.get("user_metadata", {})
         name = user_metadata.get("name") or email.split("@")[0].capitalize()
@@ -117,43 +131,34 @@ def revoke_session(token: str) -> bool:
     return False
 
 
-from app.core.redis import redis_manager
+class RateLimitUnavailable(RuntimeError):
+    """Shared production quota state could not be read."""
 
 
 async def check_rate_limit(identifier: str, is_ai_endpoint: bool = False, is_authenticated: bool = False) -> Tuple[bool, str]:
     """
     Check if request complies with Redis server-side rate limits and atomic AI quotas.
     Returns (allowed: bool, message: str).
-    Falls back gracefully to in-memory tracker if Redis is temporarily unreachable.
+    Development uses a local tracker during outages. Production requires shared quota state.
     """
-    if is_ai_endpoint:
-        max_quota = AUTHENTICATED_AI_QUOTA if is_authenticated else ANONYMOUS_AI_QUOTA
-        try:
-            allowed, count, limit = await redis_manager.check_ai_quota_atomic(
-                identifier=identifier,
-                is_authenticated=is_authenticated,
-                limit_override=max_quota,
-                period_seconds=3600,
-            )
-            if not allowed:
-                return False, f"AI usage limit reached ({max_quota} requests/hour). Please try again later."
-            return True, "OK"
-        except Exception as e:
-            logger.warning("Redis AI quota check error for %s (using fallback): %s", identifier, e)
-
-    # General API Rate Limiting check
-    max_requests = AUTHENTICATED_RATE_LIMIT if is_authenticated else ANONYMOUS_RATE_LIMIT
     try:
-        allowed, count, ttl = await redis_manager.check_rate_limit(
-            key=f"{'user' if is_authenticated else 'guest'}:{identifier}",
-            limit=max_requests,
-            window_seconds=60,
-        )
-        if not allowed:
-            return False, f"Rate limit exceeded ({max_requests} requests/minute). Please wait before retrying."
-        return True, "OK"
-    except Exception as e:
-        logger.warning("Redis rate limit check error for %s (using in-memory fallback): %s", identifier, e)
+        if is_ai_endpoint:
+            limit = AUTHENTICATED_AI_QUOTA if is_authenticated else ANONYMOUS_AI_QUOTA
+            allowed, _, _ = await redis_manager.check_ai_quota_atomic(
+                identifier, is_authenticated, limit_override=limit, period_seconds=3600
+            )
+            message = f"AI usage limit reached ({limit} requests/hour)."
+        else:
+            limit = AUTHENTICATED_RATE_LIMIT if is_authenticated else ANONYMOUS_RATE_LIMIT
+            allowed, _, _ = await redis_manager.check_rate_limit(
+                f"{'user' if is_authenticated else 'guest'}:{identifier}", limit, 60
+            )
+            message = f"Rate limit exceeded ({limit} requests/minute)."
+        return allowed, "OK" if allowed else message
+    except (ConnectionError, TimeoutError, RedisError) as exc:
+        if not settings.is_development:
+            raise RateLimitUnavailable("Shared rate limiter temporarily unavailable.") from exc
+        logger.warning("Redis unavailable; applying the local development quota")
 
     # In-memory conservative fallback when Redis is unreachable
     now = time.time()
@@ -164,7 +169,7 @@ async def check_rate_limit(identifier: str, is_ai_endpoint: bool = False, is_aut
         else (AUTHENTICATED_RATE_LIMIT if is_authenticated else ANONYMOUS_RATE_LIMIT)
     )
 
-    tracker_key = f"{'ai' if is_ai_endpoint else 'api'}:{identifier}"
+    tracker_key = f"{'ai' if is_ai_endpoint else 'api'}:{'user' if is_authenticated else 'guest'}:{identifier}"
     timestamps = RATE_LIMIT_TRACKER.get(tracker_key, [])
     timestamps = [t for t in timestamps if now - t < window_seconds]
 

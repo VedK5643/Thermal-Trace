@@ -9,4 +9,10 @@ if (!supabaseUrl || !supabaseAnonKey) {
   );
 }
 
-export const supabase = createClient(supabaseUrl, supabaseAnonKey);
+const storageKey = `sb-${new URL(supabaseUrl).hostname.split('.')[0]}-auth-token`;
+localStorage.removeItem(storageKey);
+localStorage.removeItem(`${storageKey}-code-verifier`);
+
+export const supabase = createClient(supabaseUrl, supabaseAnonKey, {
+  auth: { storage: sessionStorage, storageKey },
+});
