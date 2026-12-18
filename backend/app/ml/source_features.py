@@ -66,7 +66,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import List, Optional
 
-from sqlalchemy import cast, func, select, text, Numeric
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models.osm_feature import OSMFeature
@@ -90,11 +90,12 @@ FEATURE_COLUMNS: List[str] = [
 # Derived from: Labelling strategy.ipynb Cell 2
 #   df['group_id'] = df['latitude'].round(3).astype(str) + '_' + df['longitude'].round(3).astype(str)
 GROUPING_DECIMALS: int = 3
+GRID_SCALE = 10 ** GROUPING_DECIMALS
 
 
 def round_coord(value: float) -> float:
     """Round a coordinate to GROUPING_DECIMALS places, matching pandas round(3)."""
-    return round(value, GROUPING_DECIMALS)
+    return round(value * GRID_SCALE) / GRID_SCALE
 
 
 @dataclass
@@ -111,6 +112,10 @@ class SourceFeatureVector:
     nearest_osm_distance_km: float
     active_duration_days: float
     first_seen_month: float
+
+    # Additional observed context, outside the frozen model's eight columns.
+    nearest_osm_type: Optional[str] = None
+    monsoon_active: bool = False
 
     def to_list(self) -> List[float]:
         """Return features in the exact artifact order."""
@@ -152,6 +157,7 @@ async def build_source_features(
     longitude: float,
     cutoff_ts: datetime,
     current_frp: Optional[float] = None,
+    observation_id: Optional[str] = None,
     allow_single_obs_fallback: bool = False,
 ) -> SourceFeatureVector:
     """
@@ -187,8 +193,10 @@ async def build_source_features(
 
     # -------------------------------------------------------------------
     # 2. Query all observations in this grid cell (timestamp <= cutoff_ts).
-    #    Uses PostgreSQL ROUND() to match pandas rounding behavior.
+    #    Use a small bounding box, then apply the notebook rounding below.
+    #    PostgreSQL numeric ROUND resolves half-cell ties differently.
     # -------------------------------------------------------------------
+    margin = 1 / GRID_SCALE
     cluster_query = (
         select(
             Hotspot.id,
@@ -198,16 +206,19 @@ async def build_source_features(
             Hotspot.frp,
         )
         .where(
-            func.round(cast(Hotspot.latitude, Numeric), GROUPING_DECIMALS) == rounded_lat
+            Hotspot.latitude.between(rounded_lat - margin, rounded_lat + margin)
         )
         .where(
-            func.round(cast(Hotspot.longitude, Numeric), GROUPING_DECIMALS) == rounded_lon
+            Hotspot.longitude.between(rounded_lon - margin, rounded_lon + margin)
         )
         .where(Hotspot.timestamp <= cutoff_ts, Hotspot.source != "DEMO")
     )
 
     result = await db.execute(cluster_query)
-    rows = result.all()
+    rows = [
+        row for row in result.all()
+        if round_coord(row.latitude) == rounded_lat and round_coord(row.longitude) == rounded_lon
+    ]
 
     obs_count = len(rows)
     if obs_count == 0:
@@ -224,8 +235,15 @@ async def build_source_features(
     else:
         timestamps = [r.timestamp for r in rows]
         frp_values = [r.frp for r in rows if r.frp is not None]
-        if current_frp is not None and not any(r.timestamp == cutoff_ts and r.frp == current_frp for r in rows):
-            frp_values.append(current_frp)
+        if observation_id is not None:
+            include_current = all(r.id != observation_id for r in rows)
+        else:
+            include_current = current_frp is not None and not any(
+                r.timestamp == cutoff_ts and r.frp == current_frp for r in rows
+            )
+        if include_current:
+            if current_frp is not None:
+                frp_values.append(current_frp)
             timestamps.append(cutoff_ts)
             obs_count = len(timestamps)
 
@@ -314,8 +332,8 @@ async def build_source_features(
     #    Production matches this exact logic by querying the dedicated
     #    osm_features table which mirrors the Overpass API extraction.
     # -------------------------------------------------------------------
-    nearest_osm_distance_km: float = await _nearest_osm_distance_km_degree(
-        db=db, latitude=rounded_lat, longitude=rounded_lon
+    nearest_osm_distance_km, nearest_osm_type = await _nearest_osm_feature(
+        db=db, latitude=latitude, longitude=longitude
     )
 
     return SourceFeatureVector(
@@ -327,14 +345,16 @@ async def build_source_features(
         nearest_osm_distance_km=nearest_osm_distance_km,
         active_duration_days=active_duration_days,
         first_seen_month=first_seen_month,
+        nearest_osm_type=nearest_osm_type,
+        monsoon_active=any(6 <= t.month <= 9 for t in timestamps),
     )
 
 
-async def _nearest_osm_distance_km_degree(
+async def _nearest_osm_feature(
     db: AsyncSession,
     latitude: float,
     longitude: float,
-) -> float:
+) -> tuple[float, str]:
     """
     Returns the nearest OSM feature distance in km using the same methodology
     as the training notebooks: Euclidean distance in degree space * 111.
@@ -355,8 +375,8 @@ async def _nearest_osm_distance_km_degree(
     )
 
     dist_query = (
-        select(dist_deg_expr.label("dist_deg"))
-        .order_by(dist_deg_expr)
+        select(dist_deg_expr.label("dist_deg"), OSMFeature.feature_type)
+        .order_by(dist_deg_expr, OSMFeature.id)
         .limit(1)
     )
 
@@ -366,4 +386,4 @@ async def _nearest_osm_distance_km_degree(
     if row is None:
         raise MissingOSMDataError("No OSM features found in the database. Run ingest_osm_features.py.")
 
-    return float(row.dist_deg) * 111.0
+    return float(row.dist_deg) * 111.0, row.feature_type

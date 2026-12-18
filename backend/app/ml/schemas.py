@@ -19,7 +19,7 @@ class MLPredictionOutput(BaseModel):
     """Output from ML inference engine."""
 
     ml_type: HotspotMLType = Field(..., alias="mlType", serialization_alias="mlType")
-    ml_confidence: float = Field(..., alias="mlConfidence", serialization_alias="mlConfidence")
+    ml_confidence: Optional[float] = Field(..., alias="mlConfidence", serialization_alias="mlConfidence")
     model_version: str = Field("thermalwatch-v1", alias="modelVersion", serialization_alias="modelVersion")
     ml_explanation: Optional[Dict[str, Any]] = Field(
         None, alias="mlExplanation", serialization_alias="mlExplanation"

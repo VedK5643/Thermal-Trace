@@ -43,7 +43,7 @@ interface ReportData {
     longitude: number;
     timestamp: string;
     predictedClassification: string;
-    mlConfidence: number;
+    mlConfidence: number | null;
     frpMw: number | null;
     severity: string;
     facilityDistanceKm: number | null;
@@ -290,7 +290,7 @@ export default function ReportsPage(): React.JSX.Element {
                         <td className="px-3 sm:px-4 py-2.5 font-mono text-[11px] text-[#2D7DD2] whitespace-nowrap">{inc.id}</td>
                         <td className="px-3 sm:px-4 py-2.5 font-mono text-[11px] text-[#7A8FA8] whitespace-nowrap">{inc.latitude.toFixed(3)}°, {inc.longitude.toFixed(3)}°</td>
                         <td className="px-3 sm:px-4 py-2.5 capitalize whitespace-nowrap">{inc.predictedClassification.replace('_', ' ')}</td>
-                        <td className="px-3 sm:px-4 py-2.5 font-mono whitespace-nowrap">{(inc.mlConfidence * 100).toFixed(0)}%</td>
+                        <td className="px-3 sm:px-4 py-2.5 font-mono whitespace-nowrap">{inc.mlConfidence == null ? 'N/A' : `${(inc.mlConfidence * 100).toFixed(0)}%`}</td>
                         <td className="px-3 sm:px-4 py-2.5 capitalize whitespace-nowrap">{inc.severity}</td>
                         <td className="px-3 sm:px-4 py-2.5 font-mono text-[#7A8FA8] whitespace-nowrap">{inc.facilityDistanceKm ? `${inc.facilityDistanceKm.toFixed(1)} km` : 'N/A'}</td>
                       </tr>

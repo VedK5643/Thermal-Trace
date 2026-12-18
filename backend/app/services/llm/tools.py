@@ -268,12 +268,7 @@ class ToolExecutor:
             "persistenceCount": getattr(h, "persistence_count", 0),
             "facilityDistanceKm": getattr(h, "facility_dist_km", None),
             "facilityId": getattr(h, "facility_id", None),
-            "mlExplanation": getattr(h, "ml_explanation", {
-                "bright_ti4": 0.42,
-                "facility_dist_km": 0.28,
-                "frp": 0.18,
-                "persistence_count": 0.12
-            }),
+            "mlExplanation": getattr(h, "ml_explanation", None),
             "landCoverClass": getattr(h, "land_cover_class", None),
             "landCoverName": getattr(h, "land_cover_name", None),
             "timestamp": h.timestamp.isoformat() if h.timestamp else None
@@ -508,7 +503,7 @@ class ToolExecutor:
         elif rank_by == "severity":
             stmt = stmt.order_by(desc(Hotspot.severity))
         else:
-            stmt = stmt.order_by(desc(Hotspot.ml_confidence))
+            stmt = stmt.order_by(desc(Hotspot.ml_confidence).nulls_last())
 
         stmt = stmt.limit(limit)
         res = await self.db.execute(stmt)

@@ -11,6 +11,15 @@ import type { Hotspot } from '../types/hotspot';
 import type { Facility } from '../types/facility';
 import { getDistance } from '../utils/geo';
 
+function readEvidence(value: Hotspot['mlExplanation']): Record<string, unknown> {
+  try {
+    const parsed = typeof value === 'string' ? JSON.parse(value) : value;
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
 function getDotColor(item: Hotspot): string {
   const displayType = item.mlType || item.type;
   if (displayType && displayType !== 'unknown' && HOTSPOT_COLORS[displayType as HotspotType]) {
@@ -311,6 +320,15 @@ export default function RightPanel({ onClosePanel }: { onClosePanel?: () => void
   // ─── ACTIVE HOTSPOT STATE (USER SELECTED OR DYNAMIC MOST CRITICAL) ────────
   if (!activeHotspot) return null;
 
+  const evidence = readEvidence(activeHotspot.mlExplanation);
+  const siteContext = typeof evidence.site_context === 'string' ? evidence.site_context : null;
+  const legacyFactors = Object.entries(evidence).filter(
+    (entry): entry is [string, number] => typeof entry[1] === 'number' && Number.isFinite(entry[1]),
+  );
+  const candidateLabel = evidence.candidate_type === 'mining_thermal_source' ? 'Possible mining source'
+    : evidence.candidate_type === 'industrial_thermal_source' ? 'Possible industrial source' : null;
+  const staticRule = activeHotspot.modelVersion === 'viirs-static-osm-v1';
+  const siteRule = staticRule || activeHotspot.modelVersion === 'persistence-osm-v1';
   const hotspotLabel = HOTSPOT_LABELS[(activeHotspot.mlType || activeHotspot.type) as HotspotType] || 'Unknown / Unclassified';
 
   return (
@@ -351,8 +369,9 @@ export default function RightPanel({ onClosePanel }: { onClosePanel?: () => void
           </div>
           <div>
             <h2 className="text-[14px] font-bold text-[#E8EDF5] leading-tight">
-              {hotspotLabel} <span className="text-[9px] font-normal text-[#6B7280]">(FIRMS Satellite Observation)</span>
+              {candidateLabel || hotspotLabel} <span className="text-[9px] font-normal text-[#6B7280]">(FIRMS Satellite Observation)</span>
             </h2>
+            {siteContext && <p className="text-[11px] text-[#9CCBF2]">{siteContext}{candidateLabel ? ` · Model class: ${hotspotLabel}` : ''}</p>}
             <div className="flex items-center gap-1.5 mt-0.5">
               <span className="text-[9px] font-bold text-[#10B981] bg-[rgba(16,185,129,0.12)] px-1.5 py-0.2 rounded">
                 FIRMS Conf: {activeHotspot.confidence}%
@@ -564,17 +583,21 @@ export default function RightPanel({ onClosePanel }: { onClosePanel?: () => void
             <div className="bg-[#162032] p-3.5 rounded-lg border border-[#1e293b]">
               <div className="flex items-center justify-between mb-2">
                 <span className="text-[10px] font-bold text-[#3B82F6] uppercase tracking-wider bg-[rgba(59,130,246,0.12)] px-2 py-0.5 rounded">
-                  ML CLASSIFIED ({activeHotspot.modelVersion || 'xgboost-v1'})
+                  {siteRule ? 'SOURCE RULE' : 'MODEL'} ({activeHotspot.modelVersion || 'unrecorded'})
                 </span>
                 <span className="text-[11px] font-mono font-bold text-[#10B981]">
-                  ML Conf: {activeHotspot.mlConfidence ? `${(activeHotspot.mlConfidence * 100).toFixed(1)}%` : '89.5%'}
+                  Model score: {activeHotspot.mlConfidence == null ? 'N/A' : `${(activeHotspot.mlConfidence * 100).toFixed(1)}%`}
                 </span>
               </div>
               <h4 className="text-xs font-bold text-[#E8EDF5] mb-1">
                 {HOTSPOT_LABELS[(activeHotspot.mlType || activeHotspot.type) as HotspotType] || 'Unknown / Unclassified'}
               </h4>
               <p className="text-[11px] text-[#9CA3AF] leading-relaxed">
-                Classified by ThermalTrace XGBoost ML model (`thermalwatch-v1`) combining FIRMS thermal characteristics (FRP, brightness), temporal persistence, and OpenStreetMap industrial proximity.
+                {staticRule
+                  ? 'VIIRS flagged a static land source. A mapped quarry or industrial facility lies within approximately 200 metres.'
+                  : siteRule
+                  ? 'This location was active in at least nine calendar months, including monsoon season. The nearest mapped site provides the source category.'
+                  : 'The model uses observed fire radiative power, site history and distance to mapped infrastructure to estimate a source class.'}
               </p>
               <div className="mt-2 p-2 bg-[#090D16] border border-[#1E293B] rounded-md text-[10.5px]">
                 <span className="text-[#38BDF8] font-bold block text-[9.5px] uppercase tracking-wider mb-0.5">
@@ -592,78 +615,24 @@ export default function RightPanel({ onClosePanel }: { onClosePanel?: () => void
               </div>
             </div>
 
-            {/* Feature Contribution Breakdown (SHAP / Feature Importance) */}
-            <div className="bg-[#162032] p-3.5 rounded-lg border border-[#1e293b] space-y-2.5">
-              <span className="text-[10px] font-bold text-[#6B7280] uppercase tracking-wider block">
-                CONTRIBUTING PREDICTIVE FACTORS
-              </span>
-
-              {(() => {
-                let parsedExplanation: Record<string, number> = {
-                  bright_ti4: 0.342,
-                  facility_dist_km: 0.315,
-                  frp: 0.104,
-                  temp_diff: 0.083,
-                  frp_density: 0.051,
-                };
-                if (activeHotspot.mlExplanation) {
-                  try {
-                    if (typeof activeHotspot.mlExplanation === 'string') {
-                      parsedExplanation = JSON.parse(activeHotspot.mlExplanation);
-                    } else {
-                      parsedExplanation = activeHotspot.mlExplanation;
-                    }
-                  } catch (e) {
-                    // Fallback to default
-                  }
-                }
-
-                const featureLabels: Record<string, string> = {
-                  bright_ti4: 'VIIRS Kelvin Brightness (Ti4)',
-                  facility_dist_km: 'Distance to Nearest OSM Industrial Infrastructure',
-                  frp: 'Fire Radiative Power (FRP MW)',
-                  temp_diff: 'Multi-Spectral Radiance (Ti4 - Ti5)',
-                  frp_density: 'FRP to Brightness Density',
-                  confidence_norm: 'FIRMS Detection Confidence',
-                  persistence_count: 'Temporal Persistence Count',
-                  nearest_osm_distance_km: 'Distance to Nearest OSM Industrial Infrastructure',
-                  obs_count: 'Observation Count (Cluster Persistence)',
-                  log_mean_frp: 'Mean Fire Radiative Power (log MW)',
-                  log_std_frp: 'FRP Standard Deviation (log)',
-                  frp_cv: 'FRP Coefficient of Variation',
-                  months_active: 'Months Active',
-                  active_duration_days: 'Active Duration (Days)',
-                  first_seen_month: 'First Seen Month',
-                };
-
-                return (
-                  <div className="space-y-2">
-                    {Object.entries(parsedExplanation).map(([featKey, val]) => {
-                      const pct = Math.round(val * 100);
-                      return (
-                        <div key={featKey} className="space-y-0.5">
-                          <div className="flex items-center justify-between text-[10px]">
-                            <span className="text-[#9CA3AF] font-medium">
-                              {featureLabels[featKey] || featKey}
-                            </span>
-                            <span className="font-mono text-[#E8EDF5] font-bold">+{pct}%</span>
-                          </div>
-                          <div className="w-full h-1.5 bg-[#090D16] rounded-full overflow-hidden">
-                            <div
-                              className="h-full bg-gradient-to-r from-[#2D7DD2] to-[#10B981] rounded-full transition-all duration-300"
-                              style={{ width: `${Math.max(5, Math.min(100, pct))}%` }}
-                            />
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                );
-              })()}
+            <div className="bg-[#162032] p-3.5 rounded-lg border border-[#1e293b] space-y-1 text-[11px] text-[#9CA3AF]">
+              <h4 className="font-bold text-[#E8EDF5]">Recorded evidence</h4>
+              {typeof evidence.obs_count === 'number' && typeof evidence.months_active === 'number' ? (
+                <>
+                  <p>{evidence.obs_count} observations across {evidence.months_active} active calendar month(s).</p>
+                  {typeof evidence.nearest_osm_distance_km === 'number' && (
+                    <p>Nearest mapped infrastructure: {evidence.nearest_osm_distance_km.toFixed(2)} km.</p>
+                  )}
+                  {siteContext && <p>{siteContext}.</p>}
+                  {evidence.months_active === 1 && <p>One active month provides limited evidence about the source.</p>}
+                </>
+              ) : legacyFactors.length > 0 ? (
+                legacyFactors.map(([name, value]) => <p key={name}>{name}: {value}</p>)
+              ) : <p>No observation history was stored with this prediction.</p>}
             </div>
 
             <div className="p-2.5 bg-[rgba(245,158,11,0.08)] border border-[rgba(245,158,11,0.2)] rounded-lg text-[10px] text-[#F59E0B] leading-snug">
-              <strong>Scientific Notice</strong>: ML predictions are model-inferred probability classifications, not confirmed physical events. Raw FIRMS thermal observation data from NASA is preserved independently. Satellite imagery provides visual and geographic context for interpretation.
+              <strong>Scientific Notice</strong>: Source categories are estimates. A mapped site or seasonal fire pattern alone cannot establish the cause. Raw FIRMS thermal observation data from NASA is preserved independently. Satellite imagery provides visual and geographic context for interpretation.
             </div>
           </div>
         )}

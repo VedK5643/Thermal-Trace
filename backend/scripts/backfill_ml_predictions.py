@@ -4,6 +4,7 @@ Runs frozen XGBoost V2 model (xgboost-v1-1m-v2) on all stored FIRMS records in S
 Populates ml_type, ml_confidence, model_version, and ml_explanation idempotently while preserving raw telemetry.
 """
 import asyncio
+import json
 import os
 import sys
 import logging
@@ -14,7 +15,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 from sqlalchemy import select
 from app.db.session import async_session_factory
 from app.db.models import Hotspot
-from app.ml.inference import ml_inference_service
+from app.ml.inference import ml_inference_service, recorded_static_source
 from app.ml.model import model_manager
 
 logging.basicConfig(level=logging.INFO)
@@ -40,12 +41,14 @@ async def run_backfill():
                 longitude=h.longitude,
                 timestamp=h.timestamp,
                 frp=h.frp,
+                observation_id=h.id,
+                firms_static_source=recorded_static_source(h.ml_explanation),
             )
 
             h.ml_type = ml_out.ml_type
             h.ml_confidence = ml_out.ml_confidence
             h.model_version = ml_out.model_version
-            h.ml_explanation = str(ml_out.ml_explanation) if ml_out.ml_explanation else None
+            h.ml_explanation = json.dumps(ml_out.ml_explanation) if ml_out.ml_explanation else None
             updated_count += 1
 
         await session.commit()

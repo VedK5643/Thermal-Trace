@@ -204,6 +204,7 @@ class TestParseVIIRSCsv:
     def test_gas_flare_type(self):
         csv_text = f"{VIIRS_HEADER}\n{_viirs_row(fire_type='2')}"
         r = parse_firms_csv(csv_text, "VIIRS_SNPP_NRT")[0]
+        assert r["firms_static_source"] is True
         assert r["type"] == "unknown"
 
     def test_industrial_fire_type(self):

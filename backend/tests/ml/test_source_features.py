@@ -565,3 +565,66 @@ class TestSourceFeatureVector:
             first_seen_month=6.0,
         )
         assert v.to_list() == [5.0, 2.3, 1.1, 0.3, 4.0, 7.5, 60.0, 6.0]
+
+
+def test_incoming_id_counts_null_frp_without_duplicating_stored_observations():
+    row = _make_hotspot_row(22.3, 70.8, _ts(2025, 1, 1), 8.0)
+    for observation_id, cutoff, expected_count in [
+        (row.id, row.timestamp, 1),
+        ("new-id", _ts(2025, 6, 1), 2),
+    ]:
+        vec = run_async(build_source_features(
+            db=_make_db_stub([row]), latitude=row.latitude, longitude=row.longitude,
+            cutoff_ts=cutoff, observation_id=observation_id, current_frp=None,
+        ))
+        assert vec.obs_count == expected_count
+        assert vec.months_active == expected_count
+        assert vec.log_mean_frp == pytest.approx(math.log1p(8.0))
+
+
+@pytest.mark.parametrize("months,site,km,static,expected,method", [
+    ([1], "landuse_quarry", 0.1, True, "mining_thermal_source", "viirs-static-osm-v1"),
+    ([1], "man_made_chimney", 0.1, True, "industrial_thermal_source", "viirs-static-osm-v1"),
+    ([1], "landuse_quarry", 0.1, False, "unknown", None),
+    ([1], "landuse_quarry", 0.3, True, "unknown", None),
+    ([1], "power_substation", 0.1, True, "unknown", None),
+    (list(range(1, 10)), "landuse_quarry", 1.5, False, "mining_thermal_source", "persistence-osm-v1"),
+    (list(range(1, 10)), "landuse_industrial", 1.5, False, "industrial_thermal_source", "persistence-osm-v1"),
+])
+def test_prediction_uses_observed_site_and_history(months, site, km, static, expected, method):
+    from app.ml.inference import ml_inference_service, recorded_static_source
+    import json
+
+    rows = [_make_hotspot_row(22.3, 70.8, _ts(2025, m, 1), 8.0) for m in months]
+    db = _make_db_stub(rows, km / 111)
+    # Supply the actual OSM tag along with the mock database distance.
+    first, second = list(db.execute.side_effect)
+    second.first.return_value.feature_type = site
+    db.execute.side_effect = [first, second]
+    pred = run_async(ml_inference_service.predict_observation(
+        db, latitude=22.3, longitude=70.8, timestamp=rows[-1].timestamp,
+        observation_id=rows[-1].id, frp=8.0, firms_static_source=static,
+    ))
+    assert pred.ml_type == expected
+    assert pred.ml_explanation["obs_count"] == len(rows)
+    assert recorded_static_source(json.dumps(pred.ml_explanation)) == static
+    if not static and len(months) == 1 and site == "landuse_quarry":
+        assert pred.ml_explanation["candidate_type"] == "mining_thermal_source"
+    else:
+        assert "candidate_type" not in pred.ml_explanation
+    if method:
+        assert pred.model_version == method
+        assert pred.ml_confidence is None
+    else:
+        assert pred.ml_confidence is not None
+
+def test_half_cell_history_matches_training_rounding():
+    first = _make_hotspot_row(22.3005, 70.8, _ts(2025, 1, 1), 8.0)
+    neighbor = _make_hotspot_row(22.3006, 70.8, _ts(2025, 2, 1), 4.0)
+    assert round_coord(first.latitude) == 22.300
+    vec = run_async(build_source_features(
+        db=_make_db_stub([first, neighbor]), latitude=22.3001, longitude=70.8,
+        cutoff_ts=_ts(2025, 3, 1),
+    ))
+    assert vec.obs_count == 1
+    assert vec.first_seen_month == 1

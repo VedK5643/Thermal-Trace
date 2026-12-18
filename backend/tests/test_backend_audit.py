@@ -22,7 +22,7 @@ def anyio_backend():
 @pytest.mark.anyio
 async def test_large_firms_response_accounts_for_all_records(monkeypatch):
     ingestion = service.FIRMSIngestionService(AsyncMock(), "fixture-key")
-    records = [{"id": i} for i in range(5001)]
+    records = [{"id": i, "timestamp": 5000 - i} for i in range(5001)]
     monkeypatch.setattr(ingestion._client, "fetch_csv", AsyncMock(return_value="fixture"))
     monkeypatch.setattr(service, "parse_firms_csv", lambda *_: records)
     seen = []
@@ -33,7 +33,7 @@ async def test_large_firms_response_accounts_for_all_records(monkeypatch):
 
     monkeypatch.setattr(ingestion, "_upsert_batch", upsert)
     result = await ingestion.ingest()
-    assert seen == records
+    assert [r["timestamp"] for r in seen] == list(range(5001))
     assert result["inserted"] + result["skipped"] == result["fetched"] == 5001
 
 

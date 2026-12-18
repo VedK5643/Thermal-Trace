@@ -131,6 +131,7 @@ def _normalize_viirs_row(row: Dict[str, str], source: str) -> Dict[str, Any] | N
         "brightness": brightness,
         "confidence": confidence,
         "type": type_val,
+        "firms_static_source": str(type_col).strip() == "2",
         "severity": _derive_severity(brightness, confidence),
         "timestamp": _parse_acq_datetime(acq_date, acq_time),
         "facility_id": None,

@@ -88,6 +88,9 @@ class FIRMSIngestionService:
                 "errors": 0,
             }
 
+        # Include earlier detections from this feed when classifying later rows.
+        records.sort(key=lambda record: record["timestamp"])
+
         # 3. Process every normalized record in bounded transactions.
         inserted = 0
         skipped = 0
@@ -266,6 +269,8 @@ class FIRMSIngestionService:
                     longitude=record.get("longitude", 0.0),
                     timestamp=record.get("timestamp"),
                     frp=record.get("frp"),
+                    observation_id=record["id"],
+                    firms_static_source=record.get("firms_static_source", False),
                 )
                 params["ml_type"] = pred.ml_type
                 params["ml_confidence"] = pred.ml_confidence

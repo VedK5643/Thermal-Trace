@@ -22,9 +22,9 @@ export interface Hotspot {
   frp?: number;
   // Phase 6 ML Prediction fields
   mlType?: HotspotType;
-  mlConfidence?: number;
+  mlConfidence?: number | null;
   modelVersion?: string;
-  mlExplanation?: string | Record<string, number>;
+  mlExplanation?: string | Record<string, unknown>;
   // ESA WorldCover 10m land-cover context
   landCoverClass?: number;
   landCoverName?: string;
@@ -38,8 +38,8 @@ export const HOTSPOT_COLORS: Record<HotspotType, string> = {
 };
 
 export const HOTSPOT_LABELS: Record<HotspotType, string> = {
-  industrial_thermal_source: 'Industrial Fire',
+  industrial_thermal_source: 'Industrial thermal source',
   mining_thermal_source: 'Mining',
-  natural_fire: 'Agricultural Fire',
+  natural_fire: 'Seasonal fire candidate',
   unknown: 'Unclassified',
 };
