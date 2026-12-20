@@ -148,7 +148,6 @@ export function buildFallbackRasterSpec(config: MapStyleConfig): StyleSpecificat
   return {
     version: 8,
     name: config.name,
-    glyphs: 'https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf',
     sources: {
       'basemap-source': {
         type: 'raster',

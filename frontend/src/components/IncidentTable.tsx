@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { ArrowUp, ArrowDown, ExternalLink } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import type { Incident } from '../types/incident';
-import { HOTSPOT_COLORS, HOTSPOT_LABELS, type HotspotType } from '../types/hotspot';
+import { HOTSPOT_COLORS, hotspotLabel } from '../types/hotspot';
 import { useMapStore } from '../store/mapStore';
 
 interface IncidentTableProps {
@@ -54,6 +54,7 @@ export default function IncidentTable({
         if (
           !inc.facilityName?.toLowerCase().includes(q) &&
           !effectiveType.toLowerCase().includes(q) &&
+            !hotspotLabel(inc).toLowerCase().includes(q) &&
           !inc.status.toLowerCase().includes(q) &&
           !inc.id.toLowerCase().includes(q)
         ) {
@@ -178,7 +179,7 @@ export default function IncidentTable({
                         className="w-2 h-2 rounded-full shrink-0"
                         style={{ backgroundColor: HOTSPOT_COLORS[inc.mlType || inc.type] || HOTSPOT_COLORS.unknown }}
                       />
-                      <span>{HOTSPOT_LABELS[(inc.mlType || inc.type) as HotspotType] || 'Unknown / Unclassified'}</span>
+                      <span>{hotspotLabel(inc)}</span>
                     </div>
                   </td>
                   <td className="py-2.5 sm:py-3 px-3 sm:px-4 truncate max-w-[130px] sm:max-w-[200px]" title={inc.facilityName || ''}>

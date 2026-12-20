@@ -7,6 +7,8 @@ export interface Incident {
   facilityName: string | null;
   type: HotspotType;
   mlType?: HotspotType;
+  landCoverClass?: number;
+  mlExplanation?: string | Record<string, unknown>;
   latitude: number;
   longitude: number;
   brightness: number;

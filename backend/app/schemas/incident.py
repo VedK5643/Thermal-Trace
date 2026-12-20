@@ -26,6 +26,7 @@ class IncidentResponse(BaseModel):
     facility_id: Optional[str] = Field(None, alias="facilityId", serialization_alias="facilityId")
     facility_name: Optional[str] = Field(None, alias="facilityName", serialization_alias="facilityName")
     type: HotspotType
+    ml_type: Optional[HotspotType] = Field(None, alias="mlType")
     latitude: float
     longitude: float
     brightness: float

@@ -1,3 +1,4 @@
+import { hotspotLabel } from '../types/hotspot';
 import type { Incident } from '../types/incident';
 
 export function downloadIncidentsCsv(incidents: Incident[], filename: string) {
@@ -7,6 +8,7 @@ export function downloadIncidentsCsv(incidents: Incident[], filename: string) {
     'Date',
     'Time',
     'Type',
+    'Source estimate',
     'Location (Lat)',
     'Location (Lon)',
     'Facility',
@@ -36,6 +38,7 @@ export function downloadIncidentsCsv(incidents: Incident[], filename: string) {
       escapeCsv(dateStr),
       escapeCsv(timeStr),
       escapeCsv(inc.mlType || inc.type),
+      escapeCsv(hotspotLabel(inc)),
       escapeCsv(inc.latitude),
       escapeCsv(inc.longitude),
       escapeCsv(inc.facilityName),

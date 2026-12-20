@@ -92,6 +92,9 @@ def _make_osm_row(dist_deg: float) -> Any:
     """Create a mock OSM distance result row."""
     row = MagicMock()
     row.dist_deg = dist_deg
+    row.latitude = 22.3 + dist_deg
+    row.longitude = 70.8
+    row.feature_type = "power_substation"
     return row
 
 
@@ -628,3 +631,72 @@ def test_half_cell_history_matches_training_rounding():
     ))
     assert vec.obs_count == 1
     assert vec.first_seen_month == 1
+
+
+@pytest.mark.parametrize("site,km,cover,confidence,expected,subtype", [
+    ("power_plant", 0.1, 50, 65, "industrial_thermal_source", None),
+    ("landuse_industrial", 0.1, 50, 65, "industrial_thermal_source", None),
+    ("landuse_industrial", 0.3, 50, 65, "unknown", None),
+    ("landuse_quarry", 0.2, 60, 90, "mining_thermal_source", None),
+    ("man_made_works", 0.2, 40, 90, "unknown", None),
+    ("man_made_chimney", 0.1, 50, 30, "unknown", None),
+    ("power_substation", 0.1, 50, 90, "unknown", None),
+    ("power_plant", 3.0, 50, 90, "unknown", None),
+    ("landuse_industrial", 1.2, 40, 65, "natural_fire", "cropland_fire"),
+    ("power_plant", 5.0, 10, 90, "natural_fire", "tree_cover_fire"),
+    ("power_plant", 5.0, 30, 90, "natural_fire", "vegetation_fire"),
+    ("power_plant", 5.0, 80, 90, "unknown", None),
+])
+def test_first_detection_without_static_flag(site, km, cover, confidence, expected, subtype):
+    from app.ml.inference import ml_inference_service
+
+    db = _make_db_stub([], km / 111)
+    history, osm = list(db.execute.side_effect)
+    osm.first.return_value.feature_type = site
+    db.execute.side_effect = [history, osm]
+    pred, = run_async(ml_inference_service.predict_batch(db, [{
+        "latitude": 22.3, "longitude": 70.8, "timestamp": _ts(2026, 5, 3),
+        "frp": 7.5, "confidence": confidence, "land_cover_class": cover,
+    }]))
+    assert pred.ml_type == expected
+    assert pred.ml_explanation.get("subtype") == subtype
+    assert sum(pred.ml_explanation["class_scores"].values()) == pytest.approx(1, abs=0.001)
+    if pred.ml_explanation["model_class"] != expected:
+        assert pred.ml_confidence is None
+
+
+@pytest.mark.parametrize("frp,subtype", [(8, "persistent_industrial_heat"), (32, "industrial_fire_candidate")])
+def test_nearby_recurrence_is_separate_from_training_cell(frp, subtype):
+    from app.ml.inference import ml_inference_service
+
+    history = [_make_hotspot_row(22.302, 70.8, _ts(2026, 3, day), 8.0) for day in (1, 3, 5, 7, 9)]
+    history.extend([
+        _make_hotspot_row(22.302, 70.8, _ts(2026, 3, 3, 4), 4.0),
+        _make_hotspot_row(22.302, 70.8, _ts(2026, 3, 25), 40.0),
+        _make_hotspot_row(22.304, 70.8, _ts(2026, 3, 2), 20.0),
+        _make_hotspot_row(22.302, 70.8, _ts(2025, 3, 1), 20.0),
+    ])
+    db = _make_db_stub(history, 0.001)
+    rows, osm = list(db.execute.side_effect)
+    osm.first.return_value.feature_type = "power_plant"
+    db.execute.side_effect = [rows, osm]
+    pred = run_async(ml_inference_service.predict_observation(
+        db, latitude=22.3, longitude=70.8, timestamp=_ts(2026, 3, 12),
+        frp=frp, confidence=90, observation_id="new-id",
+    ))
+    assert pred.ml_type == "industrial_thermal_source"
+    assert pred.ml_confidence is None
+    assert pred.ml_explanation["subtype"] == subtype
+    assert pred.ml_explanation["obs_count"] == 1
+    assert pred.ml_explanation["nearby_days"] == 6
+    assert pred.ml_explanation["nearby_span_days"] == 11
+
+
+def test_duplicate_passes_are_one_day():
+    rows = [_make_hotspot_row(22.302, 70.8, _ts(2026, 3, 3, h), 10) for h in range(5)]
+    vec = run_async(build_source_features(
+        db=_make_db_stub(rows), latitude=22.3, longitude=70.8, cutoff_ts=_ts(2026, 3, 3, 6),
+        allow_single_obs_fallback=True, current_frp=6.0,
+    ))
+    assert vec.nearby_days == 1
+    assert vec.prior_daily_frp is None

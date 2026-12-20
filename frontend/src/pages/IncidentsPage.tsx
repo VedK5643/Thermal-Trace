@@ -1,3 +1,4 @@
+import { hotspotLabel } from '../types/hotspot';
 import React, { useMemo, useState } from 'react';
 import Navbar from '../components/Navbar';
 import { Search, Download, RotateCcw } from 'lucide-react';
@@ -37,6 +38,7 @@ export default function IncidentsPage(): React.JSX.Element {
         if (
           !inc.facilityName?.toLowerCase().includes(q) &&
           !effectiveType.toLowerCase().includes(q) &&
+          !hotspotLabel(inc).toLowerCase().includes(q) &&
           !inc.status.toLowerCase().includes(q) &&
           !inc.id.toLowerCase().includes(q)
         ) {

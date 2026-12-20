@@ -15,6 +15,7 @@ satellites with per-source failure isolation. If one satellite source
 fails, data from other sources is still persisted and the failure is
 reported in the summary.
 """
+import asyncio
 import json
 import logging
 from typing import Any, Dict, List
@@ -261,6 +262,21 @@ class FIRMSIngestionService:
             params.setdefault("source", None)
             params["frp"] = record.get("frp")
 
+            # Land-cover enrichment (non-blocking: errors default to NULL)
+            try:
+                from app.services.landcover import get_land_cover
+                lc_class, lc_name = await asyncio.to_thread(
+                    get_land_cover,
+                    lat=record.get("latitude", 0.0),
+                    lon=record.get("longitude", 0.0),
+                )
+                params["land_cover_class"] = lc_class
+                params["land_cover_name"] = lc_name
+            except Exception as lc_exc:
+                logger.debug("Land-cover lookup skipped for %s: %s", record.get("id"), lc_exc)
+                params["land_cover_class"] = None
+                params["land_cover_name"] = None
+
             # Phase 6 — Execute ML inference with failure isolation
             try:
                 pred = await ml_inference_service.predict_observation(
@@ -270,6 +286,8 @@ class FIRMSIngestionService:
                     timestamp=record.get("timestamp"),
                     frp=record.get("frp"),
                     observation_id=record["id"],
+                    land_cover_class=params["land_cover_class"],
+                    confidence=record.get("confidence"),
                     firms_static_source=record.get("firms_static_source", False),
                 )
                 params["ml_type"] = pred.ml_type
@@ -282,20 +300,6 @@ class FIRMSIngestionService:
                 params["ml_confidence"] = 0.0
                 params["model_version"] = "thermalwatch-v1"
                 params["ml_explanation"] = json.dumps({"error": str(ml_exc)})
-
-            # Land-cover enrichment (non-blocking: errors default to NULL)
-            try:
-                from app.services.landcover import get_land_cover
-                lc_class, lc_name = get_land_cover(
-                    lat=record.get("latitude", 0.0),
-                    lon=record.get("longitude", 0.0),
-                )
-                params["land_cover_class"] = lc_class
-                params["land_cover_name"] = lc_name
-            except Exception as lc_exc:
-                logger.debug("Land-cover lookup skipped for %s: %s", record.get("id"), lc_exc)
-                params["land_cover_class"] = None
-                params["land_cover_name"] = None
 
             result = await self._db.execute(upsert_sql, params)
             # RETURNING returns a row only when a row was actually inserted

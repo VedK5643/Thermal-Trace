@@ -4,7 +4,7 @@ import ReactMapGL, {
   Layer,
   MapRef,
 } from 'react-map-gl/maplibre';
-import type { GeoJSONSource, MapLayerMouseEvent } from 'maplibre-gl';
+import type { MapLayerMouseEvent } from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import { ChevronDown, Layers, Check, Globe } from 'lucide-react';
 import { useHotspotsQuery } from '../services/queries/useHotspotsQuery';
@@ -164,18 +164,6 @@ export default function Map({ mapRef }: MapComponentProps): React.JSX.Element {
       }
 
       const feature = features[0];
-      if (feature.layer?.id === 'hotspot-clusters' && feature.geometry.type === 'Point') {
-        const map = mapRef.current?.getMap();
-        const source = map?.getSource<GeoJSONSource>('hotspots-points');
-        if (!map || !source) return;
-        const [lng, lat] = feature.geometry.coordinates;
-        source.getClusterExpansionZoom(Number(feature.properties.cluster_id))
-          .then((zoom) => {
-            if (mapRef.current?.getMap() === map) map.easeTo({ center: [lng, lat], zoom });
-          })
-          .catch(() => { /* The date or source can change during the lookup. */ });
-        return;
-      }
       if (
         feature.layer?.id === 'hotspot-points' ||
         feature.layer?.id === 'hotspot-points-selected'
@@ -187,7 +175,7 @@ export default function Map({ mapRef }: MapComponentProps): React.JSX.Element {
         if (id) selectFacility(id);
       }
     },
-    [mapRef, selectHotspot, selectFacility],
+    [selectHotspot, selectFacility],
   );
 
   // Fly to selected feature (hotspot or facility)
@@ -275,12 +263,40 @@ export default function Map({ mapRef }: MapComponentProps): React.JSX.Element {
         }}
         mapStyle={mapStyleSpec}
         onClick={handleMapClick}
-        interactiveLayerIds={['hotspot-clusters', 'hotspot-points', ...(showFacilities ? ['facility-points'] : [])]}
+        interactiveLayerIds={['hotspot-points', 'facility-points']}
         onMouseEnter={handleMouseEnter}
         onMouseLeave={handleMouseLeave}
         attributionControl={false}
         reuseMaps
       >
+        {/* ---- RISK ZONES LAYER ---- */}
+        {showRiskZones && (
+          <Source
+            id="hotspots-risk-zones"
+            type="geojson"
+            data={hotspotsGeoJSON}
+          >
+            <Layer
+              id="hotspot-risk-zone-fill"
+              type="circle"
+              paint={{
+                'circle-radius': [
+                  'interpolate',
+                  ['linear'],
+                  ['zoom'],
+                  4, 12,
+                  8, 22,
+                  12, 38,
+                  15, 55,
+                ],
+                'circle-color': 'rgba(239, 68, 68, 0.08)',
+                'circle-stroke-width': 1.5,
+                'circle-stroke-color': 'rgba(239, 68, 68, 0.45)',
+              }}
+            />
+          </Source>
+        )}
+
         {/* ---- HEATMAP LAYER ---- */}
         {showHeatmap && (
           <Source
@@ -347,59 +363,11 @@ export default function Map({ mapRef }: MapComponentProps): React.JSX.Element {
         <Source
           id="hotspots-points"
           type="geojson"
-          cluster
-          clusterRadius={48}
-          clusterMaxZoom={12}
           data={hotspotsGeoJSON}
         >
-          {showRiskZones && (
-            <Layer
-              id="hotspot-risk-zone-fill"
-              type="circle"
-              filter={['!', ['has', 'point_count']]}
-              paint={{
-                'circle-radius': [
-                  'interpolate',
-                  ['linear'],
-                  ['zoom'],
-                  4, 12,
-                  8, 22,
-                  12, 38,
-                  15, 55,
-                ],
-                'circle-color': 'rgba(239, 68, 68, 0.08)',
-                'circle-stroke-width': 1.5,
-                'circle-stroke-color': 'rgba(239, 68, 68, 0.45)',
-              }}
-            />
-          )}
-          <Layer
-            id="hotspot-clusters"
-            type="circle"
-            filter={['has', 'point_count']}
-            paint={{
-              'circle-radius': ['step', ['get', 'point_count'], 14, 10, 18, 100, 23],
-              'circle-color': '#1E4770',
-              'circle-stroke-color': '#A7D5F3',
-              'circle-stroke-width': 1.5,
-            }}
-          />
-          <Layer
-            id="hotspot-cluster-count"
-            type="symbol"
-            filter={['has', 'point_count']}
-            layout={{
-              'text-field': ['get', 'point_count_abbreviated'],
-              'text-font': ['Noto Sans Regular'],
-              'text-size': 12,
-              'text-allow-overlap': true,
-            }}
-            paint={{ 'text-color': '#FFFFFF' }}
-          />
           <Layer
             id="hotspot-points-glow"
             type="circle"
-            filter={['!', ['has', 'point_count']]}
             paint={{
               'circle-radius': [
                 'interpolate',
@@ -425,7 +393,6 @@ export default function Map({ mapRef }: MapComponentProps): React.JSX.Element {
           <Layer
             id="hotspot-points"
             type="circle"
-            filter={['!', ['has', 'point_count']]}
             paint={{
               'circle-radius': [
                 'interpolate',

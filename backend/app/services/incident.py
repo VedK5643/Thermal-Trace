@@ -35,6 +35,7 @@ class IncidentService:
                 Hotspot.latitude,
                 Hotspot.longitude,
                 Hotspot.type,
+                Hotspot.ml_type,
                 Hotspot.brightness,
                 Hotspot.confidence,
                 Hotspot.severity,
@@ -78,6 +79,7 @@ class IncidentService:
                 Hotspot.latitude,
                 Hotspot.longitude,
                 Hotspot.type,
+                Hotspot.ml_type,
                 Hotspot.brightness,
                 Hotspot.confidence,
                 Hotspot.severity,
@@ -94,8 +96,8 @@ class IncidentService:
 
         # Apply filters
         if type is not None:
-            base_query = base_query.where(Hotspot.type == type)
-            count_query = count_query.where(Hotspot.type == type)
+            base_query = base_query.where(func.coalesce(Hotspot.ml_type, Hotspot.type) == type)
+            count_query = count_query.where(func.coalesce(Hotspot.ml_type, Hotspot.type) == type)
         if severity is not None:
             base_query = base_query.where(Hotspot.severity == severity)
             count_query = count_query.where(Hotspot.severity == severity)
@@ -144,6 +146,7 @@ class IncidentService:
             "facility_id": row.facility_id,
             "facility_name": facility_name,
             "type": row.type,
+            "ml_type": row.ml_type,
             "latitude": row.latitude,
             "longitude": row.longitude,
             "brightness": row.brightness,

@@ -64,6 +64,7 @@ async def generate_report(
         if getattr(h, "persistence_count", 0) >= 3:
             persistent += 1
 
+        evidence = h.source_evidence if isinstance(h, Hotspot) else {}
         incidents_list.append({
             "id": h.id,
             "latitude": h.latitude,
@@ -72,6 +73,8 @@ async def generate_report(
             "rawTelemetryType": getattr(h, "type", "unknown"),
             "rawConfidence": getattr(h, "confidence", 65.0),
             "predictedClassification": ml_t,
+            "sourceSubtype": evidence.get("subtype"),
+            "classificationMethod": getattr(h, "model_version", None),
             "mlConfidence": getattr(h, "ml_confidence", 0.0),
             "frpMw": getattr(h, "frp", None),
             "severity": h.severity,
@@ -125,7 +128,7 @@ async def generate_report(
         },
         "scientificDisclosures": {
             "satelliteSource": "NASA FIRMS Satellite Thermal Anomaly Telemetry",
-            "modelInformation": "ThermalTrace ML (model version thermalwatch-v1)",
+            "modelInformation": "XGBoost with site history, OSM and WorldCover screening",
             "benchmarkAccuracy": "Finalized 4-class taxonomy. OpenStreetMap industrial infrastructure provides corroborating geospatial evidence, not ground truth.",
             "nonCausationNotice": "Industrial facility proximity represents contextual spatial evidence, NOT proof of causation."
         },
@@ -135,7 +138,7 @@ async def generate_report(
     if req.format.lower() == "csv":
         output = io.StringIO()
         writer = csv.writer(output)
-        writer.writerow(["Incident ID", "Latitude", "Longitude", "Timestamp", "ML Prediction", "ML Confidence", "FRP (MW)", "Severity", "Facility Distance (km)"])
+        writer.writerow(["Incident ID", "Latitude", "Longitude", "Timestamp", "ML Prediction", "ML Confidence", "FRP (MW)", "Severity", "Facility Distance (km)", "Source subtype", "Classification method"])
         for inc in incidents_list:
             writer.writerow([
                 inc["id"],
@@ -146,7 +149,9 @@ async def generate_report(
                 inc["mlConfidence"],
                 inc["frpMw"],
                 inc["severity"],
-                inc["facilityDistanceKm"]
+                inc["facilityDistanceKm"],
+                inc["sourceSubtype"],
+                inc["classificationMethod"]
             ])
         return Response(content=output.getvalue(), media_type="text/csv", headers={"Content-Disposition": "attachment; filename=thermaltrace_report.csv"})
 

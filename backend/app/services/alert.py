@@ -54,7 +54,9 @@ class AlertService:
         ml_type = getattr(hotspot, "ml_type", None)
         ml_conf = getattr(hotspot, "ml_confidence", 0.0) or 0.0
         frp = getattr(hotspot, "frp", 0.0) or 0.0
-        dist = getattr(hotspot, "facility_dist_km", 999.0) or 999.0
+        dist = getattr(hotspot, "facility_dist_km", None)
+        if dist is None:
+            dist = 999.0
         pers = getattr(hotspot, "persistence_count", 0) or 0
 
         # Multi-factor severity evaluation logic
@@ -68,8 +70,10 @@ class AlertService:
             msg = f"Predicted {ml_type.replace('_', ' ')} detected ({ml_conf*100:.1f}% ML confidence, FRP {frp:.1f} MW)."
         elif ml_conf >= 0.50 or pers >= 3:
             severity = "medium"
-            title = f"MEDIUM: Persistent Thermal Anomaly"
-            msg = f"Thermal anomaly exhibiting persistence ({pers} detections) with {ml_conf*100:.1f}% ML confidence."
+            title = "Persistent Thermal Anomaly" if pers >= 3 else "Thermal Anomaly"
+            msg = f"Thermal anomaly observed at ({hotspot.latitude}, {hotspot.longitude})."
+            if getattr(hotspot, "ml_confidence", None) is not None:
+                msg += f" Model score {ml_conf:.3f}."
         else:
             severity = "low"
             title = "LOW: Thermal Observation"

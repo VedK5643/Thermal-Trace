@@ -339,7 +339,7 @@ export default function AnalyticsPage(): React.JSX.Element {
                       <td className="p-2 text-[#E8EDF5] font-medium">Industrial Fires / Process Heat</td>
                       <td className="p-2 font-mono text-red-400">industrial_thermal_source</td>
                       <td className="p-2"><span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-emerald-950/60 text-emerald-400 border border-emerald-500/30">CLASSIFIED</span></td>
-                      <td className="p-2 hidden md:table-cell text-[10px] text-[#64748B]">Persistence ≥ 9 mo/yr incl. monsoon & OSM industrial proximity ≤ 2km</td>
+                      <td className="p-2 hidden md:table-cell text-[10px] text-[#64748B]">Mapped industrial site with supporting land cover, static-source evidence or repeated heat</td>
                     </tr>
                     <tr>
                       <td className="p-2 text-[#E8EDF5] font-medium">Gas Flares</td>
@@ -351,7 +351,7 @@ export default function AnalyticsPage(): React.JSX.Element {
                       <td className="p-2 text-[#E8EDF5] font-medium">Mining Activity</td>
                       <td className="p-2 font-mono text-amber-400">mining_thermal_source</td>
                       <td className="p-2"><span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-emerald-950/60 text-emerald-400 border border-emerald-500/30">CLASSIFIED</span></td>
-                      <td className="p-2 hidden md:table-cell text-[10px] text-[#64748B]">Persistence & OSM landuse_quarry proximity ≤ 2km</td>
+                      <td className="p-2 hidden md:table-cell text-[10px] text-[#64748B]">Mapped quarry with supporting bare ground, static-source evidence or repeated heat</td>
                     </tr>
                     <tr>
                       <td className="p-2 text-[#E8EDF5] font-medium">Agricultural Burning</td>

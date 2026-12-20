@@ -3,22 +3,13 @@ import { X, Flame, Building2, History } from 'lucide-react';
 import { useMapStore } from '../store/mapStore';
 import { useHotspotsQuery } from '../services/queries/useHotspotsQuery';
 import { useFacilitiesQuery } from '../services/queries/useFacilitiesQuery';
-import { HOTSPOT_LABELS, HOTSPOT_COLORS } from '../types/hotspot';
+import { HOTSPOT_LABELS, HOTSPOT_COLORS, hotspotLabel, sourceEvidence } from '../types/hotspot';
 import type { Severity, HotspotType } from '../types/hotspot';
 // removed
 import { formatFacilityLabel } from '../types/facility';
 import type { Hotspot } from '../types/hotspot';
 import type { Facility } from '../types/facility';
 import { getDistance } from '../utils/geo';
-
-function readEvidence(value: Hotspot['mlExplanation']): Record<string, unknown> {
-  try {
-    const parsed = typeof value === 'string' ? JSON.parse(value) : value;
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
-  } catch {
-    return {};
-  }
-}
 
 function getDotColor(item: Hotspot): string {
   const displayType = item.mlType || item.type;
@@ -302,7 +293,7 @@ export default function RightPanel({ onClosePanel }: { onClosePanel?: () => void
                         className="w-2.5 h-2.5 rounded-full shrink-0"
                         style={{ backgroundColor: getDotColor(h) }}
                       />
-                      <span className="text-[11px] text-[#9CA3AF]">{HOTSPOT_LABELS[(h.mlType || h.type) as HotspotType]}</span>
+                      <span className="text-[11px] text-[#9CA3AF]">{hotspotLabel(h)}</span>
                     </div>
                     <span className="text-[11px] font-mono font-semibold text-[#E8EDF5]">
                       {h.brightness} K
@@ -320,16 +311,22 @@ export default function RightPanel({ onClosePanel }: { onClosePanel?: () => void
   // ─── ACTIVE HOTSPOT STATE (USER SELECTED OR DYNAMIC MOST CRITICAL) ────────
   if (!activeHotspot) return null;
 
-  const evidence = readEvidence(activeHotspot.mlExplanation);
-  const siteContext = typeof evidence.site_context === 'string' ? evidence.site_context : null;
-  const legacyFactors = Object.entries(evidence).filter(
-    (entry): entry is [string, number] => typeof entry[1] === 'number' && Number.isFinite(entry[1]),
-  );
-  const candidateLabel = evidence.candidate_type === 'mining_thermal_source' ? 'Possible mining source'
-    : evidence.candidate_type === 'industrial_thermal_source' ? 'Possible industrial source' : null;
-  const staticRule = activeHotspot.modelVersion === 'viirs-static-osm-v1';
-  const siteRule = staticRule || activeHotspot.modelVersion === 'persistence-osm-v1';
-  const hotspotLabel = HOTSPOT_LABELS[(activeHotspot.mlType || activeHotspot.type) as HotspotType] || 'Unknown / Unclassified';
+  const label = hotspotLabel(activeHotspot);
+  const evidence = sourceEvidence(activeHotspot.mlExplanation);
+  const mappedDistance = typeof evidence.nearest_osm_distance_km === 'number'
+    ? evidence.nearest_osm_distance_km : null;
+  const mappedSite = typeof evidence.nearby_osm_type === 'string'
+    ? evidence.nearby_osm_type.replace(/_/g, ' ') : 'Site unavailable';
+  const scores = evidence.class_scores;
+  const method = activeHotspot.modelVersion || '';
+  const explanations: Record<string, string> = {
+    'recurring-osm-v1': 'Nearby detections on multiple days span at least a week at a mapped site.',
+    'worldcover-osm-v1': 'A mapped site and satellite land cover agree at this thermal detection.',
+    'worldcover-vegetation-v1': 'Vegetation cover supports a fire classification at this short-lived detection.',
+    'persistence-osm-v1': 'The site was active in at least nine calendar months including monsoon season.',
+    'viirs-static-osm-v1': 'VIIRS flagged a static source beside a mapped facility.',
+    'conflicting-context-v1': 'Site or surface evidence conflicts with the model prediction.',
+  };
 
   return (
     <aside className="w-full h-full flex flex-col bg-[#0D121F] overflow-hidden select-none border-l border-[#1e293b]">
@@ -369,9 +366,8 @@ export default function RightPanel({ onClosePanel }: { onClosePanel?: () => void
           </div>
           <div>
             <h2 className="text-[14px] font-bold text-[#E8EDF5] leading-tight">
-              {candidateLabel || hotspotLabel} <span className="text-[9px] font-normal text-[#6B7280]">(FIRMS Satellite Observation)</span>
+              {label} <span className="text-[9px] font-normal text-[#6B7280]">(FIRMS Satellite Observation)</span>
             </h2>
-            {siteContext && <p className="text-[11px] text-[#9CCBF2]">{siteContext}{candidateLabel ? ` · Model class: ${hotspotLabel}` : ''}</p>}
             <div className="flex items-center gap-1.5 mt-0.5">
               <span className="text-[9px] font-bold text-[#10B981] bg-[rgba(16,185,129,0.12)] px-1.5 py-0.2 rounded">
                 FIRMS Conf: {activeHotspot.confidence}%
@@ -445,10 +441,10 @@ export default function RightPanel({ onClosePanel }: { onClosePanel?: () => void
                 <div>
                   <span className="text-[9px] text-[#6B7280] block">NEAREST FACILITY</span>
                   <p className="text-[11px] font-semibold text-[#E8EDF5] truncate mt-0.5">
-                    {facilityDistance !== null ? `${facilityDistance.toFixed(1)} km` : 'N/A'}
+                    {mappedDistance !== null ? `${mappedDistance.toFixed(2)} km` : facilityDistance !== null ? `${facilityDistance.toFixed(1)} km` : 'N/A'}
                   </p>
                   <p className="text-[9px] text-[#6B7280] truncate mt-0.5">
-                    {relatedFacility ? relatedFacility.name : 'No facility within 10km'}
+                    {mappedDistance !== null ? mappedSite : relatedFacility?.name || 'Site unavailable'}
                   </p>
                 </div>
               </div>
@@ -583,21 +579,20 @@ export default function RightPanel({ onClosePanel }: { onClosePanel?: () => void
             <div className="bg-[#162032] p-3.5 rounded-lg border border-[#1e293b]">
               <div className="flex items-center justify-between mb-2">
                 <span className="text-[10px] font-bold text-[#3B82F6] uppercase tracking-wider bg-[rgba(59,130,246,0.12)] px-2 py-0.5 rounded">
-                  {siteRule ? 'SOURCE RULE' : 'MODEL'} ({activeHotspot.modelVersion || 'unrecorded'})
+                  {explanations[method] ? 'SITE RULE' : 'MODEL'} ({method || 'unrecorded'})
                 </span>
                 <span className="text-[11px] font-mono font-bold text-[#10B981]">
-                  Model score: {activeHotspot.mlConfidence == null ? 'N/A' : `${(activeHotspot.mlConfidence * 100).toFixed(1)}%`}
+                  {activeHotspot.mlConfidence == null ? (explanations[method] ? 'Rule estimate' : 'Score unavailable') : `Score ${(activeHotspot.mlConfidence * 100).toFixed(1)}%`}
                 </span>
               </div>
               <h4 className="text-xs font-bold text-[#E8EDF5] mb-1">
-                {HOTSPOT_LABELS[(activeHotspot.mlType || activeHotspot.type) as HotspotType] || 'Unknown / Unclassified'}
+                {label}
               </h4>
               <p className="text-[11px] text-[#9CA3AF] leading-relaxed">
-                {staticRule
-                  ? 'VIIRS flagged a static land source. A mapped quarry or industrial facility lies within approximately 200 metres.'
-                  : siteRule
-                  ? 'This location was active in at least nine calendar months, including monsoon season. The nearest mapped site provides the source category.'
-                  : 'The model uses observed fire radiative power, site history and distance to mapped infrastructure to estimate a source class.'}
+                {explanations[method] || 'The source model uses radiative power, detection history and proximity to mapped infrastructure.'}
+                {typeof evidence.nearby_days === 'number' && ` Detected on ${evidence.nearby_days} days within 375 m in the last 90 days.`}
+                {typeof evidence.prior_daily_peak_median_mw === 'number' &&
+                  ` The current FRP is at least three times the prior median daily peak of ${evidence.prior_daily_peak_median_mw} MW. The cause needs verification.`}
               </p>
               <div className="mt-2 p-2 bg-[#090D16] border border-[#1E293B] rounded-md text-[10.5px]">
                 <span className="text-[#38BDF8] font-bold block text-[9.5px] uppercase tracking-wider mb-0.5">
@@ -610,29 +605,35 @@ export default function RightPanel({ onClosePanel }: { onClosePanel?: () => void
                     ? 'Includes quarries, mineral processing & overburden thermal emissions.'
                     : activeHotspot.mlType === 'natural_fire'
                     ? 'Encompasses seasonal wildfires, forest fires, agricultural stubble burning & natural vegetation fires.'
-                    : 'Persistent heat source > 2km from mapped industrial features awaiting field verification.'}
+                    : 'The available evidence is insufficient to assign a source.'}
                 </span>
               </div>
             </div>
 
-            <div className="bg-[#162032] p-3.5 rounded-lg border border-[#1e293b] space-y-1 text-[11px] text-[#9CA3AF]">
-              <h4 className="font-bold text-[#E8EDF5]">Recorded evidence</h4>
-              {typeof evidence.obs_count === 'number' && typeof evidence.months_active === 'number' ? (
-                <>
-                  <p>{evidence.obs_count} observations across {evidence.months_active} active calendar month(s).</p>
-                  {typeof evidence.nearest_osm_distance_km === 'number' && (
-                    <p>Nearest mapped infrastructure: {evidence.nearest_osm_distance_km.toFixed(2)} km.</p>
-                  )}
-                  {siteContext && <p>{siteContext}.</p>}
-                  {evidence.months_active === 1 && <p>One active month provides limited evidence about the source.</p>}
-                </>
-              ) : legacyFactors.length > 0 ? (
-                legacyFactors.map(([name, value]) => <p key={name}>{name}: {value}</p>)
-              ) : <p>No observation history was stored with this prediction.</p>}
+            <div className="bg-[#162032] p-3.5 rounded-lg border border-[#1e293b] space-y-2.5">
+              <span className="text-[10px] font-bold text-[#6B7280] uppercase tracking-wider block">
+                XGBOOST SCORES BEFORE SITE RULES
+              </span>
+              {scores && typeof scores === 'object' ? Object.entries(HOTSPOT_LABELS).map(([key, name]) => {
+                const score = (scores as Record<string, unknown>)[key];
+                if (typeof score !== 'number' || score < 0 || score > 1) return null;
+                const percent = (score * 100).toFixed(1) + '%';
+                return (
+                  <div key={key} className="space-y-0.5">
+                    <div className="flex items-center justify-between text-[10px]">
+                      <span className="text-[#9CA3AF] font-medium">{name}</span>
+                      <span className="font-mono text-[#E8EDF5] font-bold">{percent}</span>
+                    </div>
+                    <div className="w-full h-1.5 bg-[#090D16] rounded-full overflow-hidden">
+                      <div className="h-full bg-gradient-to-r from-[#2D7DD2] to-[#10B981] rounded-full" style={{ width: percent }} />
+                    </div>
+                  </div>
+                );
+              }) : <p className="text-[11px] text-[#9CA3AF]">Individual class scores unavailable for this record.</p>}
             </div>
 
             <div className="p-2.5 bg-[rgba(245,158,11,0.08)] border border-[rgba(245,158,11,0.2)] rounded-lg text-[10px] text-[#F59E0B] leading-snug">
-              <strong>Scientific Notice</strong>: Source categories are estimates. A mapped site or seasonal fire pattern alone cannot establish the cause. Raw FIRMS thermal observation data from NASA is preserved independently. Satellite imagery provides visual and geographic context for interpretation.
+              <strong>Scientific Notice</strong>: Source labels are estimates. Land cover indicates the surrounding surface. A detected heat source alone cannot establish an accident or its cause. Raw FIRMS thermal observation data from NASA is preserved independently. Satellite imagery provides visual and geographic context for interpretation.
             </div>
           </div>
         )}

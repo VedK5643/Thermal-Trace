@@ -63,7 +63,8 @@ from __future__ import annotations
 import logging
 import math
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
+from statistics import median
 from typing import List, Optional
 
 from sqlalchemy import func, select
@@ -116,6 +117,10 @@ class SourceFeatureVector:
     # Additional observed context, outside the frozen model's eight columns.
     nearest_osm_type: Optional[str] = None
     monsoon_active: bool = False
+    nearby_days: int = 1
+    nearby_span_days: int = 0
+    prior_daily_frp: Optional[float] = None
+    site_distance_km: Optional[float] = None
 
     def to_list(self) -> List[float]:
         """Return features in the exact artifact order."""
@@ -196,7 +201,9 @@ async def build_source_features(
     #    Use a small bounding box, then apply the notebook rounding below.
     #    PostgreSQL numeric ROUND resolves half-cell ties differently.
     # -------------------------------------------------------------------
-    margin = 1 / GRID_SCALE
+    # Preserve the training cell. Nearby detections contribute only to a
+    # separate recurrence check, allowing for offsets between overpasses.
+    margin = 0.005
     cluster_query = (
         select(
             Hotspot.id,
@@ -215,10 +222,24 @@ async def build_source_features(
     )
 
     result = await db.execute(cluster_query)
-    rows = [
-        row for row in result.all()
-        if round_coord(row.latitude) == rounded_lat and round_coord(row.longitude) == rounded_lon
-    ]
+    rows = []
+    today = cutoff_ts.astimezone(timezone.utc).date()
+    nearby_dates = {today}
+    daily_peaks = {}
+    lon_scale = math.cos(math.radians(latitude))
+    for row in result.all():
+        if row.timestamp > cutoff_ts:
+            continue
+        if round_coord(row.latitude) == rounded_lat and round_coord(row.longitude) == rounded_lon:
+            rows.append(row)
+        if row.timestamp < cutoff_ts - timedelta(days=90):
+            continue
+        distance = 111.0 * math.hypot(row.latitude - latitude, (row.longitude - longitude) * lon_scale)
+        if distance <= 0.375:
+            day = row.timestamp.astimezone(timezone.utc).date()
+            nearby_dates.add(day)
+            if day < today and row.frp is not None and row.frp > 0:
+                daily_peaks[day] = max(row.frp, daily_peaks.get(day, 0))
 
     obs_count = len(rows)
     if obs_count == 0:
@@ -332,7 +353,7 @@ async def build_source_features(
     #    Production matches this exact logic by querying the dedicated
     #    osm_features table which mirrors the Overpass API extraction.
     # -------------------------------------------------------------------
-    nearest_osm_distance_km, nearest_osm_type = await _nearest_osm_feature(
+    nearest_osm_distance_km, nearest_osm_type, site_distance_km = await _nearest_osm_feature(
         db=db, latitude=latitude, longitude=longitude
     )
 
@@ -346,6 +367,10 @@ async def build_source_features(
         active_duration_days=active_duration_days,
         first_seen_month=first_seen_month,
         nearest_osm_type=nearest_osm_type,
+        site_distance_km=site_distance_km,
+        nearby_days=len(nearby_dates),
+        nearby_span_days=(today - min(nearby_dates)).days,
+        prior_daily_frp=median(daily_peaks.values()) if len(daily_peaks) >= 5 else None,
         monsoon_active=any(6 <= t.month <= 9 for t in timestamps),
     )
 
@@ -354,7 +379,7 @@ async def _nearest_osm_feature(
     db: AsyncSession,
     latitude: float,
     longitude: float,
-) -> tuple[float, str]:
+) -> tuple[float, str, float]:
     """
     Returns the nearest OSM feature distance in km using the same methodology
     as the training notebooks: Euclidean distance in degree space * 111.
@@ -375,7 +400,10 @@ async def _nearest_osm_feature(
     )
 
     dist_query = (
-        select(dist_deg_expr.label("dist_deg"), OSMFeature.feature_type)
+        select(
+            dist_deg_expr.label("dist_deg"), OSMFeature.feature_type,
+            OSMFeature.latitude, OSMFeature.longitude,
+        )
         .order_by(dist_deg_expr, OSMFeature.id)
         .limit(1)
     )
@@ -386,4 +414,9 @@ async def _nearest_osm_feature(
     if row is None:
         raise MissingOSMDataError("No OSM features found in the database. Run ingest_osm_features.py.")
 
-    return float(row.dist_deg) * 111.0, row.feature_type
+    # The model expects unscaled degrees. Use a local distance for site matching.
+    distance = 111.0 * math.hypot(
+        row.latitude - latitude,
+        (row.longitude - longitude) * math.cos(math.radians(latitude)),
+    )
+    return float(row.dist_deg) * 111.0, row.feature_type, distance

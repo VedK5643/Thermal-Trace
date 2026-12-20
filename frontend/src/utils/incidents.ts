@@ -24,6 +24,8 @@ export function deriveIncidents(
       facilityName,
       type: h.type,
       mlType: h.mlType,
+      mlExplanation: h.mlExplanation,
+      landCoverClass: h.landCoverClass,
       latitude: h.latitude,
       longitude: h.longitude,
       brightness: h.brightness,

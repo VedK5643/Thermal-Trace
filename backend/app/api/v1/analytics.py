@@ -15,6 +15,12 @@ from app.core.config import settings
 router = APIRouter()
 
 
+def _persistent(hotspot, counts):
+    if isinstance(hotspot, Hotspot) and "nearby_days" in hotspot.source_evidence:
+        return hotspot.persistence_count >= 3
+    return counts[_source_cell(hotspot)] >= 3
+
+
 def _source_cell(hotspot: Hotspot) -> tuple[float, float]:
     return round(hotspot.latitude, 3), round(hotspot.longitude, 3)
 
@@ -81,7 +87,7 @@ async def get_analytics_summary(
         sev_counts[sev] = sev_counts.get(sev, 0) + 1
 
         high_frp = h.frp is not None and h.frp >= 35
-        persistent = counts[source_id] >= 3
+        persistent = _persistent(h, counts)
         high_frp_count += high_frp
         persistent_count += persistent
         anomalous_count += high_frp or persistent
@@ -125,7 +131,7 @@ async def get_analytics_summary(
                 "psCategory": "Industrial Fires / Heat",
                 "modelClass": "industrial_thermal_source",
                 "coverageType": "classified",
-                "description": "High temporal persistence (≥9 months/yr incl. monsoon) & OSM industrial proximity (≤2 km)"
+                "description": "Mapped industrial infrastructure with supporting land cover, static-source evidence or repeated heat"
             },
             "gas_flares": {
                 "psCategory": "Gas Flares",
@@ -137,7 +143,7 @@ async def get_analytics_summary(
                 "psCategory": "Mining Activity",
                 "modelClass": "mining_thermal_source",
                 "coverageType": "classified",
-                "description": "High temporal persistence & spatial proximity (≤2 km) to OSM quarry features"
+                "description": "Mapped quarry with supporting bare ground, static-source evidence or repeated heat"
             },
             "agricultural_burning": {
                 "psCategory": "Agricultural Burning",
@@ -268,7 +274,7 @@ async def get_regional_analytics(
         elif ml_t == "natural_fire":
             states[st]["naturalFires"] += 1
 
-        if counts[_source_cell(h)] >= 3:
+        if _persistent(h, counts):
             states[st]["persistentEvents"] += 1
 
     result = []

@@ -3,6 +3,8 @@ Hotspot database model.
 Matches the frontend Hotspot TypeScript interface with additional
 geographic fields for India-wide coverage.
 """
+import json
+
 from sqlalchemy import Column, DateTime, Float, ForeignKey, Index, Integer, String
 from geoalchemy2 import Geometry
 
@@ -39,7 +41,7 @@ class Hotspot(Base):
     ml_type = Column(String, nullable=True)  # industrial_thermal_source | mining_thermal_source | natural_fire | unknown
     ml_confidence = Column(Float, nullable=True)  # 0.0 to 1.0 ML confidence score
     model_version = Column(String, nullable=True, default="thermalwatch-v1")
-    ml_explanation = Column(String, nullable=True)  # JSON string of feature importances / SHAP contributions
+    ml_explanation = Column(String, nullable=True)  # JSON model scores and site evidence
 
     # ESA WorldCover 10m land-cover context (supplementary, NOT an ML feature)
     land_cover_class = Column(Integer, nullable=True)  # ESA WorldCover class ID (10-100)
@@ -47,6 +49,30 @@ class Hotspot(Base):
 
     # PostGIS geometry column: POINT(longitude latitude), SRID 4326 (WGS84)
     geometry = Column(Geometry("POINT", srid=4326), nullable=True)
+
+    @property
+    def source_evidence(self):
+        """Support older records with absent or non-JSON explanations."""
+        try:
+            data = json.loads(self.ml_explanation or "{}")
+        except (TypeError, ValueError):
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    @property
+    def persistence_count(self):
+        evidence = self.source_evidence
+        days = evidence.get("nearby_days", 0)
+        span = evidence.get("nearby_span_days", 0)
+        if isinstance(days, int) and isinstance(span, int) and days >= 3 and span >= 7:
+            return days
+        if self.model_version == "persistence-osm-v1":
+            return evidence.get("obs_count", 0)
+        return 0
+
+    @property
+    def facility_dist_km(self):
+        return self.source_evidence.get("nearest_osm_distance_km")
 
     __table_args__ = (
         Index("ix_hotspots_type", "type"),

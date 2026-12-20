@@ -121,7 +121,7 @@ export default function Legend(): React.JSX.Element {
                   ? 'Includes quarries, mineral extraction & overburden activity'
                   : item.type === 'natural_fire'
                   ? 'Encompasses agricultural stubble burning, wildfires & forest fires'
-                  : 'Persistent heat anomalies > 2km from mapped industrial context';
+                  : 'Insufficient or conflicting evidence for a source classification';
               return (
                 <button
                   key={item.type}

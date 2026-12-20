@@ -1,7 +1,4 @@
-"""
-Production ML Inference Service.
-Runs real-time prediction on satellite observations and produces feature explanations (SHAP/Feature Importance).
-"""
+"""Classify FIRMS detections using the trained source model and observed site context."""
 import json
 import logging
 from typing import Any, Dict, List, Optional
@@ -9,9 +6,11 @@ import numpy as np
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.ml.source_features import build_source_features, InsufficientHistoryError, MissingOSMDataError
+from app.ml.source_features import (
+    InsufficientHistoryError, MissingOSMDataError, SourceFeatureVector, build_source_features,
+)
 from app.ml.model import model_manager
-from app.ml.schemas import MLPredictionOutput, HotspotMLType
+from app.ml.schemas import MLPredictionOutput
 
 logger = logging.getLogger(__name__)
 
@@ -26,6 +25,96 @@ def recorded_static_source(explanation: Optional[str]) -> bool:
     except (TypeError, ValueError):
         return False
     return isinstance(value, dict) and value.get("firms_static_source") is True
+
+
+# Screening rules for near-real-time feeds without a static-source flag.
+# Distances are approximate. A single detection needs independent support.
+INDUSTRIAL_SITES = {
+    "power_plant", "man_made_works", "man_made_chimney", "industrial_refinery",
+    "industrial_steelmaking", "industrial_oil", "industrial_chemical",
+}
+MINING_SITES = {"landuse_quarry", "industrial_mine", "industrial_mining"}
+VEGETATION = {10, 20, 30, 40, 90, 95, 100}
+
+
+def classify_source(
+    features: SourceFeatureVector, model_class: str, score: float, *,
+    land_cover: Optional[int], frp: Optional[float], confidence: Optional[float], static: bool,
+) -> MLPredictionOutput:
+    """Keep the independent model score separate from spatial rule decisions."""
+    site = features.nearest_osm_type
+    distance = features.site_distance_km
+    if distance is None:
+        distance = features.nearest_osm_distance_km
+    mining = site in MINING_SITES
+    specific = mining or site in INDUSTRIAL_SITES
+    mapped = specific or site == "landuse_industrial"
+    close = mapped and distance <= 0.375
+    recurring = features.nearby_days >= 3 and features.nearby_span_days >= 7
+    persistent = features.months_active >= 9 and features.monsoon_active
+    reliable = confidence is not None and confidence >= 60 and frp is not None and frp > 0
+    compatible = land_cover == (60 if mining else 50)
+    evidence = {
+        "obs_count": int(features.obs_count),
+        "months_active": int(features.months_active),
+        "nearby_days": features.nearby_days,
+        "nearby_span_days": features.nearby_span_days,
+        "nearest_osm_distance_km": round(distance, 3),
+        "nearby_osm_type": site,
+        "land_cover_class": land_cover,
+        "firms_static_source": static,
+        "model_class": model_class,
+        "model_score": round(score, 3),
+        "base_model": model_manager.model_version,
+    }
+    source = "mining_thermal_source" if mining else "industrial_thermal_source"
+    decision = "model"
+    result = model_class if score >= CONFIDENCE_ABSTENTION_THRESHOLD else "unknown"
+    if specific and distance <= 0.2 and static:
+        decision = "viirs-static-osm-v1"
+        result = source
+    elif mapped and distance <= 2 and persistent:
+        decision = "persistence-osm-v1"
+        result = source
+    elif close and recurring and (compatible or (specific and not land_cover)):
+        decision = "recurring-osm-v1"
+        result = source
+    elif close and reliable and compatible and (specific or distance <= 0.2):
+        decision = "worldcover-osm-v1"
+        result = source
+    elif static or close or land_cover in {50, 60, 70, 80} or (recurring and not land_cover):
+        # A weak seasonal prior cannot resolve conflicting surface evidence.
+        if result != "unknown":
+            decision = "conflicting-context-v1"
+            result = "unknown"
+    elif land_cover in VEGETATION and reliable and not recurring and features.months_active <= 3:
+        if result == "unknown":
+            decision = "worldcover-vegetation-v1"
+            result = "natural_fire"
+
+    if result == "natural_fire":
+        if land_cover == 40:
+            evidence["subtype"] = "cropland_fire"
+        elif land_cover in {10, 95}:
+            evidence["subtype"] = "tree_cover_fire"
+        elif land_cover in VEGETATION:
+            evidence["subtype"] = "vegetation_fire"
+    elif result == "industrial_thermal_source":
+        baseline = features.prior_daily_frp
+        if baseline is not None and reliable and frp >= 3 * baseline and close:
+            evidence["subtype"] = "industrial_fire_candidate"
+            evidence["prior_daily_peak_median_mw"] = round(baseline, 3)
+        elif recurring or persistent:
+            evidence["subtype"] = "persistent_industrial_heat"
+    elif result == "unknown" and distance <= 0.2 and specific:
+        evidence["candidate_type"] = source
+
+    return MLPredictionOutput(
+        ml_type=result,
+        ml_confidence=round(score, 3) if decision == "model" else None,
+        model_version=model_manager.model_version if decision == "model" else decision,
+        ml_explanation=evidence,
+    )
 
 
 class MLInferenceService:
@@ -45,6 +134,8 @@ class MLInferenceService:
         frp: Optional[float] = None,
         observation_id: Optional[str] = None,
         firms_static_source: bool = False,
+        land_cover_class: Optional[int] = None,
+        confidence: Optional[float] = None,
     ) -> MLPredictionOutput:
         """Runs ML inference on a single thermal observation using historical DB features."""
         if not model_manager.is_loaded:
@@ -71,73 +162,19 @@ class MLInferenceService:
                 allow_single_obs_fallback=True,
             )
 
-            # The notebook used the OSM tag to split mines from industry.
-            # That tag is absent from the frozen model's numeric input.
-            site = feature_vector.nearest_osm_type
-            nearby = feature_vector.nearest_osm_distance_km <= 2.0
-            context = {
-                "obs_count": int(feature_vector.obs_count),
-                "months_active": int(feature_vector.months_active),
-                "nearest_osm_distance_km": round(feature_vector.nearest_osm_distance_km, 3),
+            inputs = np.array([feature_vector.to_list()], dtype=np.float32)
+            probabilities = model_manager.model.predict_proba(inputs)[0]
+            best = int(np.argmax(probabilities))
+            prediction = classify_source(
+                feature_vector, model_manager.class_names[best], float(probabilities[best]),
+                land_cover=land_cover_class, frp=frp, confidence=confidence, static=firms_static_source,
+            )
+
+            prediction.ml_explanation["class_scores"] = {
+                name: round(float(value), 4)
+                for name, value in zip(model_manager.class_names, probabilities)
             }
-            if firms_static_source:
-                context["firms_static_source"] = True
-            if nearby and site:
-                context["nearby_osm_type"] = site
-                if site == "landuse_quarry":
-                    context["site_context"] = "Mapped quarry nearby"
-                elif site in {"power_plant", "man_made_works", "man_made_chimney", "landuse_industrial"} or site.startswith("industrial_"):
-                    context["site_context"] = "Mapped industrial site nearby"
-
-            # For a single VIIRS observation, require both the provider's static
-            # source flag and a specifically tagged site within 200 m (approx.).
-            colocated_site = (
-                feature_vector.nearest_osm_distance_km <= 0.2
-                and site in {"landuse_quarry", "man_made_chimney", "man_made_works", "power_plant"}
-            )
-            static_match = firms_static_source and colocated_site
-            persistent_match = (
-                "site_context" in context
-                and feature_vector.months_active >= 9
-                and feature_vector.monsoon_active
-            )
-            if static_match or persistent_match:
-                source_type = "mining_thermal_source" if site == "landuse_quarry" else "industrial_thermal_source"
-                return MLPredictionOutput(
-                    ml_type=source_type,
-                    ml_confidence=None,
-                    model_version="viirs-static-osm-v1" if static_match else "persistence-osm-v1",
-                    ml_explanation=context,
-                )
-
-            X_val = np.array([feature_vector.to_list()], dtype=np.float32)
-
-            # 2. XGBoost Predict Proba
-            model = model_manager.model
-            probabilities = model.predict_proba(X_val)[0]
-            class_names = model_manager.class_names
-
-            max_idx = int(np.argmax(probabilities))
-            max_prob = float(probabilities[max_idx])
-            pred_class = class_names[max_idx]
-
-            # 3. Abstention Check (if confidence < 0.45, return 'unknown')
-            if max_prob < CONFIDENCE_ABSTENTION_THRESHOLD:
-                final_type: HotspotMLType = "unknown"
-            else:
-                final_type = pred_class if pred_class in ("industrial_thermal_source", "mining_thermal_source", "natural_fire", "unknown") else "unknown"
-
-            if final_type == "unknown" and colocated_site:
-                context["candidate_type"] = (
-                    "mining_thermal_source" if site == "landuse_quarry" else "industrial_thermal_source"
-                )
-
-            return MLPredictionOutput(
-                ml_type=final_type,
-                ml_confidence=round(max_prob, 3),
-                model_version=model_manager.model_version,
-                ml_explanation=context
-            )
+            return prediction
 
         except InsufficientHistoryError as e:
             logger.info(f"Insufficient history for inference: {e}")
@@ -178,6 +215,8 @@ class MLInferenceService:
                 longitude=obs.get("longitude", 0.0),
                 timestamp=obs.get("timestamp"),
                 frp=obs.get("frp"),
+                land_cover_class=obs.get("land_cover_class"),
+                confidence=obs.get("confidence"),
                 observation_id=obs.get("id"),
                 firms_static_source=obs.get("firms_static_source") is True,
             )

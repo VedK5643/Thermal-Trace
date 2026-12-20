@@ -50,6 +50,9 @@ async def test_alert_attributes_scores_to_their_sources(monkeypatch):
     record = dict(id="fixture", latitude=22, longitude=70, confidence=90, severity="high",
                   timestamp=datetime.now(timezone.utc))
     assert await ingestion._upsert_batch([record]) == (1, 0)
+    inputs = service.ml_inference_service.predict_observation.await_args.kwargs
+    assert inputs["land_cover_class"] == 0
+    assert inputs["confidence"] == 90
     message = db.execute.await_args.args[1]["message"]
     assert "Satellite detection confidence: 90/100" in message
     assert "Model classification score: 0.620" in message
@@ -132,3 +135,36 @@ async def test_summary_filters_actual_rows_by_time_and_provenance(monkeypatch):
                 response = await get_analytics_summary(days=days, db=db)
                 assert response["totalObservations"] == response["persistentEvents"] == expected
                 assert response["highCriticalAlerts"] == expected
+
+
+@pytest.mark.anyio
+async def test_backfill_preview_and_apply(monkeypatch):
+    from scripts import backfill_ml_predictions as backfill
+    from app.db.models.hotspot import Hotspot
+
+    row = Hotspot(id="observed", latitude=22.3, longitude=70.8, source="VIIRS_SNPP_NRT",
+                  timestamp=datetime.now(timezone.utc), ml_type="unknown", confidence=90, frp=8.0)
+    db = AsyncMock()
+    db.__aenter__.return_value = db
+    monkeypatch.setattr(backfill, "async_session_factory", lambda: db)
+    monkeypatch.setattr(backfill, "get_land_cover_batch", lambda coords: [(50, "Built-up")])
+    info = {"nearby_days": 3, "nearby_span_days": 10, "nearest_osm_distance_km": 0.15}
+    prediction = SimpleNamespace(ml_type="industrial_thermal_source", ml_confidence=None,
+                                 model_version="recurring-osm-v1", ml_explanation=info)
+    predict = AsyncMock(return_value=prediction)
+    monkeypatch.setattr(backfill.ml_inference_service, "predict_observation", predict)
+    for apply in (False, True):
+        page, empty = MagicMock(), MagicMock()
+        page.all.return_value = [row]
+        empty.all.return_value = []
+        db.scalars.side_effect = [page, empty]
+        await backfill.run_backfill(apply=apply)
+        assert predict.await_args.kwargs["land_cover_class"] == 50
+        if not apply:
+            db.commit.assert_not_awaited()
+            assert row.ml_type == "unknown"
+            assert row.land_cover_class is None
+    db.commit.assert_awaited_once()
+    assert row.ml_type == "industrial_thermal_source"
+    assert row.persistence_count == 3
+    assert row.facility_dist_km == 0.15
